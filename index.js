@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '7.6.1';
+  const VERSION = '7.6.2';
   const BUILTIN_EXT_GITHUB_REPO_URL = 'https://github.com/nairufirst/st-apple-miao-musicbox';
 
   // Req 一: Proactively intercept Chrome's automatic PWA "Install SillyTavern" mini-infobar/banner while our plugin is active
@@ -63,12 +63,6 @@
     try { a.muted = true; a.volume = 0; a.loop = false; a.preload = 'none'; } catch (e) {}
     try { a.pause(); } catch (e) {}
     try { a.removeAttribute('src'); a.srcObject = null; a.load(); } catch (e) {}
-  }
-
-  // Req 四 & 六: Keep AudioSession at default ('auto') so Web Audio loops infinitely in background without dropping after 1 round,
-  // while running 100% pure Web Audio API (zero <audio> tags) + zeroed MediaSession so browser system player is NEVER summoned!
-  function configureAmbientAudioSession() {
-    // Intentionally leave navigator.audioSession untouched at default 'auto' (setting ambient mode causes mobile WebKit to halt background loops after round 1).
   }
 
   function suppressBrowserMediaSession() {
@@ -1323,10 +1317,6 @@
     };
   }
 
-  function isBuiltinTrustedCardPlatformUrl(rawUrl) {
-    return classifyCardShareAudioUrl(rawUrl).tier === 'trusted_platform';
-  }
-
   function isTrustedPublicCardAudioUrl(rawUrl) {
     const cls = classifyCardShareAudioUrl(rawUrl);
     return cls.tier === 'trusted_platform' && cls.allowedNow === true;
@@ -2198,7 +2188,6 @@
     }
   }
 
-  const AUTO_CACHE_MAX_BYTES = 60 * 1024 * 1024;
   const URL_AUDIO_CACHE_PREFIX = 'urlcache::';
 
   // Strict binary audio container & frame signature validator (rejects HTML, JSON, UTF-8 text, PNG, JPEG, GIF, WebP, PDF, ZIP, RAR, 7z, EXE/ELF!)
@@ -2937,26 +2926,12 @@
     return Boolean(track.originType === 'url' || track.sourceType === 'url');
   }
 
-  function isExternalStreamTrack(track) {
-    return isUrlOriginTrack(track);
-  }
-
   function isBrowserCachedUrlTrack(track) {
     return Boolean(isUrlOriginTrack(track) && track.browserCached && Number(track.browserCacheBytes) > 0);
   }
 
   function isAnyCachedUrlTrack(track) {
     return isBrowserCachedUrlTrack(track);
-  }
-
-  function isLocalOriginalRefTrack(track) {
-    return isTrueLocalOriginalLinkTrack(track);
-  }
-
-  function getTrackTwoStorageKind(track) {
-    if (isUrlOriginTrack(track)) return 'url_browser';
-    if (isPackImportedTrack(track)) return 'pack_import';
-    return 'local_import';
   }
 
   function normalizeFolderKeywordsForCompare(rawKw) {
@@ -3706,7 +3681,6 @@
       showLibraryScopeCount: true,
       showQrQuickBtn: true,
       showWandQuickBtn: false,
-      quickBtnLocation: 'qr',
       qrCustomActions: ['play', 'next', 'float'],
       orbPos: { right: 16, bottom: 130 },
       miniPos: { right: 12, bottom: 86 },
@@ -3817,8 +3791,6 @@
     let isDestroyed = false;
     let wantPlaying = false;
     let loopWatchdogTimer = null;
-    let unexpectedPauseWindowStart = 0;
-    let unexpectedPauseRecoverCount = 0;
     let watchdogLastCurTime = -1;
     let watchdogFrozenTicks = 0;
 
@@ -3899,7 +3871,6 @@
     }
 
     function tryResumeSharedAudioContext() {
-      configureAmbientAudioSession();
       const ctx = getOrCreateSharedAudioContext();
       if (ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) {
         try {
@@ -5122,131 +5093,16 @@
       }
     }
 
-    // ==================== Background Exit Auto-Pause + Background External App Audio Focus Auto-Pause/Resume (Req 十五) ====================
+    // ==================== Background Visibility Monitor & Web Audio Context Auto-Upgrade ====================
     let pausedByBackground = false;
-    let pausedByExternalAudio = false;
-    let externalAudioProbeTimer = null;
-    let unhookAudioSession = null;
     let lastInAppPickerAt = 0;
     let unhookBgVisibility = null;
-
     let backgroundResumePending = false;
 
-    function stopExternalAudioProbeTimer() {
-      if (externalAudioProbeTimer) {
-        clearInterval(externalAudioProbeTimer);
-        externalAudioProbeTimer = null;
-      }
-    }
-
-    function isNavigatorAudioSessionInterrupted() {
-      try {
-        const nav = window.navigator;
-        return Boolean(nav && nav.audioSession && nav.audioSession.state === 'interrupted');
-      } catch (e) {
-        return false;
-      }
-    }
-
-    function resumeFromExternalAudioInterruption() {
-      if (!isAliveHost() || !pausedByExternalAudio) return;
-      if (pausedByBackground) return;
-      if (isNavigatorAudioSessionInterrupted()) return;
-      if (!state.currentTrack || !activeDeck.hasLoadedSource()) {
-        pausedByExternalAudio = false;
-        stopExternalAudioProbeTimer();
-        return;
-      }
-      pausedByExternalAudio = false;
-      stopExternalAudioProbeTimer();
-      wantPlaying = true;
-      try {
-        activeDeck.setLevel(targetBgmVolume());
-        activeDeck.playDeck().then(function () {
-          if (!isAliveHost()) { hardSilenceAllDecks(); return; }
-          if (sharedAudioCtx && (sharedAudioCtx.state === 'interrupted' || sharedAudioCtx.state === 'suspended') && document.hidden) {
-            // External app still owns exclusive OS audio focus; stay cleanly paused and keep waiting!
-            pausedByExternalAudio = true;
-            activeDeck.pauseDeck();
-            state.isPlaying = false;
-            startExternalAudioProbeTimer();
-            return;
-          }
-          state.isPlaying = true;
-          syncWebAudioProgressInterval();
-          suppressBrowserMediaSession();
-          refreshHeaderAndOrbOnly();
-        }).catch(function () {
-          if (!isAliveHost()) return;
-          if (false) {
-          } else {
-            state.isPlaying = false;
-            backgroundResumePending = Boolean(document.hidden);
-            if (!document.hidden) {
-              silentAutoplayPending = true;
-              armAutoplayUnlock();
-            }
-            refreshHeaderAndOrbOnly();
-          }
-        });
-      } catch (e) {}
-    }
-
-    function startExternalAudioProbeTimer() {
-      if (externalAudioProbeTimer) return;
-      externalAudioProbeTimer = setInterval(function () {
-        if (!isAliveHost() || !pausedByExternalAudio) {
-          stopExternalAudioProbeTimer();
-          return;
-        }
-        if (isNavigatorAudioSessionInterrupted()) return;
-        if (sharedAudioCtx && sharedAudioCtx.state === 'running') {
-          resumeFromExternalAudioInterruption();
-          return;
-        }
-        // Only poll ctx.resume() in background when navigator.audioSession exists and confirms interruption ended ('active'/'inactive'),
-        // OR when user returned to foreground (!document.hidden), so Android Chrome never steals AudioFocus back mid-song from another app!
-        const hasAudioSessionApi = Boolean(window.navigator && window.navigator.audioSession);
-        if ((!document.hidden || hasAudioSessionApi) && sharedAudioCtx) {
-          try {
-            const p = sharedAudioCtx.resume();
-            if (p && typeof p.then === 'function') {
-              p.then(function () {
-                if (sharedAudioCtx && sharedAudioCtx.state === 'running' && pausedByExternalAudio && !isNavigatorAudioSessionInterrupted()) {
-                  resumeFromExternalAudioInterruption();
-                }
-              }).catch(function () {});
-            }
-          } catch (e) {}
-        }
-      }, 2000);
-    }
-
-    function enterExternalAudioInterruptionPause() {
-      return;
-      if (!document.hidden) return; // Req 十五: strictly when browser is in background!
-      if (pausedByBackground || pausedByExternalAudio) return;
-      if (!(state.isPlaying || wantPlaying)) return;
-
-      pausedByExternalAudio = true;
-      syncBackgroundKeepAliveNode(false);
-      clearFade(activeDeck);
-      clearFade(standbyDeck);
-      activeDeck.pauseDeck();
-      standbyDeck.pauseDeck();
-      state.isPlaying = false;
-      syncWebAudioProgressInterval();
-      suppressBrowserMediaSession();
-      refreshHeaderAndOrbOnly();
-      startExternalAudioProbeTimer();
-    }
-
     function mountBackgroundVisibilityMonitor() {
-      configureAmbientAudioSession();
-
       onSharedAudioContextStateChanged = function (ctxState) {
         if (!isAliveHost() || ctxState !== 'running') return;
-        if (pausedByBackground || pausedByExternalAudio) return;
+        if (pausedByBackground) return;
         // Belt-and-suspenders single-deck guard on AudioContext unlock: standbyDeck must NEVER wake up alongside activeDeck!
         if (standbyDeck && standbyDeck !== activeDeck && (standbyDeck.waPendingAutoStart || standbyDeck.isPaused())) {
           clearFade(standbyDeck);
@@ -5344,8 +5200,6 @@
         if (!state.settings.pauseOnBackground) return;
         if ((state.isPlaying || wantPlaying) && !activeDeck.isPaused()) {
           pausedByBackground = true;
-          pausedByExternalAudio = false;
-          stopExternalAudioProbeTimer();
           syncBackgroundKeepAliveNode(false);
           wantPlaying = false;
           clearFade(activeDeck);
@@ -5380,13 +5234,8 @@
           }, delayMs);
         });
 
-        if (pausedByExternalAudio && !isNavigatorAudioSessionInterrupted()) {
-          resumeFromExternalAudioInterruption();
-          return;
-        }
-
         // If continuous play was interrupted while page was hidden/unfocused, resume seamlessly on return
-        if ((backgroundResumePending || (wantPlaying && activeDeck.isPaused() && !pausedByExternalAudio)) &&
+        if ((backgroundResumePending || (wantPlaying && activeDeck.isPaused())) &&
             !state.settings.pauseOnBackground && state.currentTrack && activeDeck.hasLoadedSource()) {
           backgroundResumePending = false;
           wantPlaying = true;
@@ -5464,12 +5313,7 @@
 
       unhookBgVisibility = function () {
         clearVisProbeFollowupTimers();
-        stopExternalAudioProbeTimer();
         onSharedAudioContextStateChanged = null;
-        if (unhookAudioSession) {
-          unhookAudioSession();
-          unhookAudioSession = null;
-        }
         document.removeEventListener('visibilitychange', onVisChange);
         window.removeEventListener('pagehide', handleHidden);
         window.removeEventListener('pageshow', handleVisible);
@@ -5731,7 +5575,7 @@
         activeDeck.releaseBuffer();
         await recoverFromTrackPlayFailure(brokenCur, { prevTrack: chainOriginPrevTrack });
         if (isAliveHost()) refreshUI();
-      } else if (restoredTrackToAutoResume && isAliveHost() && !pausedByBackground && !pausedByExternalAudio) {
+      } else if (restoredTrackToAutoResume && isAliveHost() && !pausedByBackground) {
         haltedOnMissingLocalRefKey = '';
         await playTrack(restoredTrackToAutoResume, '源文件已恢复', { forceReplay: true, inPlace: true, _forceFreshLoad: true });
       }
@@ -6288,7 +6132,7 @@
           state.isPlaying = false;
           refreshUI({ skipIfFormActive: true });
           setTimeout(function () {
-            if (!isAliveHost() || !wantPlaying || pausedByBackground || pausedByExternalAudio) return;
+            if (!isAliveHost() || !wantPlaying || pausedByBackground) return;
             failedTrackIdsInChain.clear();
             playTrack(failedTrack, '', { forceReplay: true, inPlace: true, _forceFreshLoad: true, _isFailRecovery: true, skipFloorRecord: true });
           }, 2000);
@@ -6338,7 +6182,7 @@
         state.isPlaying = false;
         refreshUI({ skipIfFormActive: true });
         setTimeout(function () {
-          if (!isAliveHost() || !wantPlaying || pausedByBackground || pausedByExternalAudio) return;
+          if (!isAliveHost() || !wantPlaying || pausedByBackground) return;
           failedTrackIdsInChain.clear();
           playTrack(failedTrack, '', { forceReplay: true, inPlace: true, _forceFreshLoad: true, _isFailRecovery: true, skipFloorRecord: true });
         }, 2400);
@@ -6437,7 +6281,6 @@
       );
       expectedSeq = incoming.loadSeq;
       incoming.trackId = track.id;
-      incoming.pendingLocalCacheUpgrade = false;
 
       wantPlaying = true;
       watchdogLastCurTime = -1;
@@ -6796,7 +6639,7 @@
       incoming.setLevel(initialProbeVol);
       incoming.onUnexpectedPauseCb = function () {
         if (!isAliveHost() || activeDeck !== incoming || incoming.loadSeq !== htmlSeq) return;
-        if (wantPlaying && !pausedByBackground && !pausedByExternalAudio) {
+        if (wantPlaying && !pausedByBackground) {
           state.isPlaying = false;
           silentAutoplayPending = true;
           armAutoplayUnlock();
@@ -6896,8 +6739,6 @@
       playLoadInFlight = true;
       try {
         pausedByBackground = false;
-        pausedByExternalAudio = false;
-        stopExternalAudioProbeTimer();
         backgroundResumePending = false;
         const isFailRecovery = Boolean(opts && opts._isFailRecovery);
         const prevTrackSnap = state.currentTrack;
@@ -6917,7 +6758,7 @@
         const forceFreshLoad = Boolean(opts && opts._forceFreshLoad);
         wantPlaying = true;
 
-        if (!forceFreshLoad && (!isTrueLocalOriginalLinkTrack(track) || Boolean(getPackTavernDiskPath(track))) && !activeDeck.pendingLocalCacheUpgrade && state.currentTrack && state.currentTrack.id === track.id && activeDeck.hasLoadedSource() && !activeDeck.hasError()) {
+        if (!forceFreshLoad && (!isTrueLocalOriginalLinkTrack(track) || Boolean(getPackTavernDiskPath(track))) && state.currentTrack && state.currentTrack.id === track.id && activeDeck.hasLoadedSource() && !activeDeck.hasError()) {
           if (!forceReplay && state.isPlaying && !activeDeck.isPaused()) {
             return;
           }
@@ -6977,17 +6818,13 @@
 
         const forwardOpts = Object.assign({}, opts || {}, { _prevTrackSnap: prevTrackSnap });
 
-        // Fast Zero-Click Startup/Refresh Strike: If AudioContext is still 'suspended' (no click yet after opening/refreshing SillyTavern),
-        // give `ctx.resume()` 40ms to auto-wake; if still suspended, IMMEDIATELY try zero-click HTML5 stream play (<60ms to sound!)
+        // Fast Zero-Click Startup/Refresh Strike: If AudioContext is 'suspended' on page enter/refresh,
+        // IMMEDIATELY fire zero-click HTML5 stream play (0ms wait so browser navigation/MEI activation never expires!)
         // BEFORE waiting on full-file download + decodeAudioData!
-        if (preCtx && preCtx.state !== 'running') {
-          await new Promise(function (r) { setTimeout(r, 40); });
+        if (!preCtx || preCtx.state !== 'running') {
+          const fastStarted = await tryImmediateZeroClickHtml5Start(track, resolved, reason, forwardOpts, mySwitchToken);
           if (!isAliveHost() || mySwitchToken !== playSwitchToken) return;
-          if (preCtx.state !== 'running') {
-            const fastStarted = await tryImmediateZeroClickHtml5Start(track, resolved, reason, forwardOpts, mySwitchToken);
-            if (!isAliveHost() || mySwitchToken !== playSwitchToken) return;
-            if (fastStarted) return;
-          }
+          if (fastStarted) return;
         }
 
         // Pure Web Audio API Engine
@@ -7050,8 +6887,6 @@
       if (markManualStop) userManuallyStoppedSinceBoot = true;
       wantPlaying = false;
       pausedByBackground = false;
-      pausedByExternalAudio = false;
-      stopExternalAudioProbeTimer();
       syncBackgroundKeepAliveNode(false);
       backgroundResumePending = false;
       silentAutoplayPending = false;
@@ -7084,8 +6919,6 @@
 
     async function togglePlayPause() {
       pausedByBackground = false;
-      pausedByExternalAudio = false;
-      stopExternalAudioProbeTimer();
       backgroundResumePending = false;
       silentAutoplayPending = false;
       tryResumeSharedAudioContext();
@@ -7373,12 +7206,13 @@
           const liveWatchChar = getCurrentCharacterInfo();
           const silentCharChange = Boolean((state.currentChar && liveWatchChar.key !== state.currentChar.key) || (lastAudioSettledCharKey && liveWatchChar.key !== lastAudioSettledCharKey));
           const unplayedBootChar = Boolean(
-            ((liveWatchChar.isCharacter && !startupCharAutoplaySettled) || (!liveWatchChar.isCharacter && !startupAutoplayTriggered && (stAppReadyObserved || (Date.now() - controllerBootedAt >= 750)))) &&
+            ((liveWatchChar.isCharacter && !startupCharAutoplaySettled) || (!liveWatchChar.isCharacter && !startupAutoplayTriggered && isTavernHostHydrated())) &&
             !userManuallyStoppedSinceBoot &&
             state.settings.autoPlayOnStartup !== false &&
             !state.isPlaying &&
             !silentAutoplayPending &&
             !playLoadInFlight &&
+            !inFlightCharSwitchKey &&
             !wantPlaying &&
             !hasActivePendingCardConsent()
           );
@@ -7398,7 +7232,7 @@
           return;
         }
 
-        if (silentAutoplayPending && wantPlaying && !pausedByBackground && !pausedByExternalAudio &&
+        if (silentAutoplayPending && wantPlaying && !pausedByBackground &&
             state.currentTrack && sharedAudioCtx && sharedAudioCtx.state === 'running') {
           silentAutoplayPending = false;
           activeDeck.setLevel(targetBgmVolume());
@@ -7416,7 +7250,7 @@
           return;
         }
 
-        if (!wantPlaying || pausedByBackground || pausedByExternalAudio || silentAutoplayPending || backgroundResumePending) {
+        if (!wantPlaying || pausedByBackground || silentAutoplayPending || backgroundResumePending) {
           if (activeDeck.isPaused() && state.isPlaying) {
             state.isPlaying = false;
             syncWebAudioProgressInterval();
@@ -7530,7 +7364,7 @@
     let unhookAutoplayUnlock = null;
     // Include ALL user-interaction events with ZERO mutex lockout so Android (touchstart/pointerdown) AND iOS/Desktop (touchend/pointerup/click/keydown)
     // each synchronously call ctx.resume() on the already-attached AudioBufferSourceNode without ever blocking the activating gesture!
-    const UNLOCK_GESTURE_EVENTS = ['pointerdown', 'touchstart', 'mousedown', 'pointerup', 'touchend', 'mouseup', 'click', 'keydown', 'focusin'];
+    const UNLOCK_GESTURE_EVENTS = ['pointerdown', 'touchstart', 'mousedown', 'pointerup', 'touchend', 'mouseup', 'click', 'keydown', 'focusin', 'wheel', 'touchmove'];
     const hookedIframeDocs = new WeakSet();
     const hookedIframeEls = new WeakSet();
     let activeUnlockGestureFn = null;
@@ -7594,6 +7428,9 @@
         UNLOCK_GESTURE_EVENTS.forEach(function (evtName) {
           document.removeEventListener(evtName, handler, true);
           window.removeEventListener(evtName, handler, true);
+          if (shadow && typeof shadow.removeEventListener === 'function') {
+            try { shadow.removeEventListener(evtName, handler, true); } catch (e) {}
+          }
         });
         activeUnlockGestureFn = null;
         unhookAutoplayUnlock = null;
@@ -7648,6 +7485,9 @@
       UNLOCK_GESTURE_EVENTS.forEach(function (evtName) {
         document.addEventListener(evtName, handler, true);
         window.addEventListener(evtName, handler, true);
+        if (shadow && typeof shadow.addEventListener === 'function') {
+          try { shadow.addEventListener(evtName, handler, true); } catch (e) {}
+        }
       });
       bindIframeUnlockTargets();
       unhookAutoplayUnlock = removeUnlockListeners;
@@ -8055,10 +7895,22 @@
     let startupAutoplayTriggered = false;
     let startupCharAutoplaySettled = false;
     let lastAudioSettledCharKey = '';
+    let inFlightCharSwitchKey = '';
     let stAppReadyObserved = false;
     let userManuallyStoppedSinceBoot = false;
     const controllerBootedAt = Date.now();
     const notifiedPendingCardPacks = new Set();
+
+    function isTavernHostHydrated() {
+      if (stAppReadyObserved) return true;
+      try {
+        const c = getSTContext();
+        if (document.readyState === 'complete' && c && Array.isArray(c.characters) && c.characters.length > 0) {
+          return true;
+        }
+      } catch (e) {}
+      return (Date.now() - controllerBootedAt >= 240);
+    }
 
     function isWithinInitialBootCharSettlementWindow(nextChar) {
       if (userManuallyStoppedSinceBoot) return false;
@@ -8068,14 +7920,21 @@
 
     async function onCharacterOrChatChanged(changeOpts) {
       if (!isAliveHost()) return;
+      const nextChar = getCurrentCharacterInfo();
+      // Prevent duplicate APP_READY / CHAT_CHANGED boot bursts on the EXACT SAME scope from self-canceling in-flight startup playback!
+      if (inFlightCharSwitchKey === nextChar.key && (playLoadInFlight || Boolean(changeOpts && changeOpts.isStartup))) {
+        return;
+      }
       const mySeq = ++charChangeSeq;
+      inFlightCharSwitchKey = nextChar.key;
       const isCurrentSeq = function () { return isAliveHost() && mySeq === charChangeSeq; };
 
+      try {
       const prevSettledKey = lastAudioSettledCharKey;
-      const nextChar = getCurrentCharacterInfo();
+      const isUnsettledBoot = !userManuallyStoppedSinceBoot && (!startupAutoplayTriggered || (nextChar.isCharacter && !startupCharAutoplaySettled));
       const isInitialBootArrivalOnChar = isWithinInitialBootCharSettlementWindow(nextChar) &&
         (prevSettledKey === '__GLOBAL__' || !prevSettledKey || Boolean(changeOpts && changeOpts.isStartup));
-      const isStartupBoot = Boolean((changeOpts && changeOpts.isStartup) || isInitialBootArrivalOnChar);
+      const isStartupBoot = Boolean((changeOpts && changeOpts.isStartup) || isInitialBootArrivalOnChar || isUnsettledBoot);
 
       state.currentChar = nextChar;
       // Compare against `lastAudioSettledCharKey` (NOT `state.currentChar`), so if a 2nd CHAT_CHANGED / watchdog / modal event
@@ -8128,10 +7987,9 @@
       syncAiDirectorPrompt(pool);
       decorateChatMessageTags();
 
-      // Req 3 Fix: During the first <750ms of SillyTavern boot BEFORE `APP_READY`, ST often sits transiently at `__GLOBAL__`
-      // while asynchronously hydrating `ctx.characterId`. Do NOT prematurely start Global Music during that transient window,
-      // preventing Global Music + Character Music from both starting on boot!
-      if (isStartupBoot && !nextChar.isCharacter && !stAppReadyObserved && (Date.now() - controllerBootedAt < 750)) {
+      // During the first <240ms of SillyTavern boot before host hydration, ST may transiently sit at `__GLOBAL__`
+      // while hydrating `ctx.characterId`; wait briefly (~240ms) so character music takes priority without stalling Hall entry!
+      if (isStartupBoot && !nextChar.isCharacter && !isTavernHostHydrated()) {
         refreshUI();
         return;
       }
@@ -8173,8 +8031,8 @@
         return;
       }
 
-      // On startup/refresh at SillyTavern home screen (!nextChar.isCharacter) after APP_READY (or 750ms grace), fall back to last-played track if Global is empty
-      if (startCandidates.length === 0 && isStartupBoot && !nextChar.isCharacter && (stAppReadyObserved || (Date.now() - controllerBootedAt >= 750))) {
+      // On startup/refresh at SillyTavern home screen (!nextChar.isCharacter) once hydrated, fall back to last-played or any saved track if Global is empty
+      if (startCandidates.length === 0 && isStartupBoot && !nextChar.isCharacter && isTavernHostHydrated()) {
         const allSaved = Array.isArray(state.allTracksCache) && state.allTracksCache.length > 0
           ? state.allTracksCache
           : await DB.getAllTracks();
@@ -8218,17 +8076,24 @@
         return;
       }
 
-      startupAutoplayTriggered = true;
       const playableStart = startCandidates.filter(function (t) { return t && !isLocalTrackMarkedMissing(t); });
       const pickList = playableStart.length > 0 ? playableStart : startCandidates;
       const defTrack = pickList.find(function (t) { return t.isDefault; }) || pickList[0];
       await playTrack(defTrack, isStartupBoot ? (nextChar.isCharacter ? nextChar.name : '启动自动播放') : nextChar.name);
       if (!isCurrentSeq()) return;
+      if (state.isPlaying || silentAutoplayPending || wantPlaying) {
+        startupAutoplayTriggered = true;
+      }
       lastAudioSettledCharKey = nextChar.key;
       if (nextChar.isCharacter && (state.isPlaying || silentAutoplayPending)) {
         startupCharAutoplaySettled = true;
       }
       await inspectLatestMessageAndSwitch(false);
+      } finally {
+        if (mySeq === charChangeSeq) {
+          inFlightCharSwitchKey = '';
+        }
+      }
     }
 
     let purgingDeletedCharsLock = false;
@@ -8848,9 +8713,28 @@
         const effectiveInstalledVer = diskAheadOfRunningJs ? localDiskVer : VERSION;
         const now = Date.now();
 
+        const isHostUserBusyInTavern = function () {
+          try {
+            const dae = document && document.activeElement;
+            if (dae) {
+              const tag = dae.tagName;
+              if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || dae.isContentEditable) {
+                return true;
+              }
+            }
+            const stopBtn = document && document.getElementById && document.getElementById('mes_stop');
+            if (stopBtn && stopBtn.offsetParent !== null && stopBtn.style && stopBtn.style.display !== 'none') {
+              return true;
+            }
+            const stCtx = getSTContext();
+            if (stCtx && stCtx.streamingProcessor) return true;
+          } catch (e) {}
+          return false;
+        };
+
         const tryAutoHealStaleJsCache = async function (diskVer) {
           await bustOwnExtensionBrowserCache();
-          if (!manual && !state.modalOpen && !isFormControlActiveInBody()) {
+          if (!manual && !state.modalOpen && !isFormControlActiveInBody() && !isHostUserBusyInTavern()) {
             try {
               const ssKey = '__st_apple_miao_cache_sync_ver__';
               if (window.sessionStorage && window.sessionStorage.getItem(ssKey) !== diskVer) {
@@ -8880,7 +8764,7 @@
             diskAheadOfRunningJs ||
             (commitSynced && remoteNewerThanRunning)
           );
-          const hasUpd = Boolean((commitDiffers && (!remoteManifestVer || remoteNewerThanDisk)) || (!commitSynced && remoteNewerThanDisk));
+          const hasUpd = Boolean((commitDiffers && !diskAheadOfRunningJs) || (!commitSynced && remoteNewerThanDisk));
 
           if (!hasUpd && diskAlreadyUpdatedNeedReload) {
             await tryAutoHealStaleJsCache(localDiskVer || remoteManifestVer || 'latest');
@@ -9684,7 +9568,6 @@
         clearFade(standbyDeck);
         activeDeck.releaseBuffer();
         standbyDeck.releaseBuffer();
-        activeDeck.pendingLocalCacheUpgrade = false;
         if (!onlyClearOfflineCacheKeepUrl) {
           state.currentTrack = null;
         }
@@ -12686,7 +12569,6 @@
         const editBtnHtml = '<button type="button" class="btn author-uni-btn' + (isEditing ? ' active' : '') + '" data-act="toggle-edit" data-id="' + escTid + '">' + (isEditing ? '🔼 收起' : '✏️ 编辑') + '</button>';
         const delBtnHtml = '<button type="button" class="btn danger author-uni-btn" data-act="ask-confirm" data-cfm-key="deltrack:' + escTid + '">🗑️ 删除</button>';
 
-        const isLocalRefOnly = isLocalOriginalRefTrack(t);
         const isConfirmingDelTrack = (state.confirmingKey === ('deltrack:' + t.id));
         const unifiedActionGridHtml = [
           '<div class="author-act-grid" data-role="author-actions-grid">',
@@ -13464,7 +13346,6 @@
 
     function renderCacheManagerTab() {
       const d = buildCacheManagerData();
-      const totalReadyCachedCnt = d.totalBrowserCachedUrlCount + d.totalLocalOriginalCount + d.totalPackImportCount;
       const isGlobalSub = (state.cacheSubTab === 'global');
 
       const matchedRoleEntries = getMatchedRoleCacheEntries(d.roleGroups);
@@ -13599,14 +13480,10 @@
     function renderPlotTab() {
       const curTheme = state.settings.theme || 'auto';
       const curPal = state.settings.colorPalette || 'purple';
-      const curPalObj = THEME_PALETTES[curPal] || THEME_PALETTES.purple;
       const curIconId = state.settings.iconId || 'apple';
-      const curIconObj = APP_ICON_PRESETS.find(function (p) { return p.id === curIconId; }) || APP_ICON_PRESETS[0];
       const curOrbIcColor = state.settings.orbIconColor === 'white' ? 'white' : 'accent';
       const defFmt = state.settings.defaultCardExportFormat || 'ask';
       const curTagMode = state.settings.tagDisplayMode || 'card';
-
-      const themeSummary = (curTheme === 'auto' ? (state.settings.overrideAutoAccent ? ('随酒馆+' + curPalObj.label) : '跟随酒馆') : (curTheme === 'light' ? ('日间·' + curPalObj.label) : ('夜间·' + curPalObj.label))) + ' · ' + curIconObj.label;
 
       const palChipsHtml = Object.keys(THEME_PALETTES).map(function (pid) {
         const p = THEME_PALETTES[pid];
@@ -13687,7 +13564,6 @@
         '  <button type="button" class="seg-btn' + (curFailMode === 'prev' ? ' active' : '') + '" data-act="set-str-opt" data-skey="playFailBehavior" data-sval="prev">⏮️ 自动回播上一首</button>',
         '</div>'
       ].join('');
-      const playbackSummary = (state.settings.autoPlayOnStartup !== false ? '启动自播 · ' : '') + (state.settings.pauseOnBackground ? '切后台秒停' : '后台持续连播') + ' · ' + (curFailMode === 'prev' ? '失败回播上首' : '失败跳至下首');
       const playbackBody = [
         '<div class="row"><span>启动或刷新酒馆时自动播放音乐（默认开启）</span>' + renderSwitchHtml('autoPlayOnStartup', state.settings.autoPlayOnStartup !== false) + '</div>',
         '<div class="row"><span>切换角色卡时自动开始播放主题曲</span>' + renderSwitchHtml('autoPlayOnCharSwitch', state.settings.autoPlayOnCharSwitch) + '</div>',
@@ -13702,14 +13578,12 @@
           renderCustomSliderHtml('crossfade', Math.round((Number(state.settings.crossfadeSec) / 5) * 100), true, 'max-width:165px;') + '</div>'
       ].join('');
 
-      const ttsSummary = state.settings.enableTtsDucking ? ('开启 · 压至 ' + Number(state.settings.duckingPct) + '%') : '已关闭';
       const ttsBody = [
         '<div class="row"><span>角色 TTS 语音说话时自动压低背景音乐</span>' + renderSwitchHtml('enableTtsDucking', state.settings.enableTtsDucking) + '</div>',
         '<div class="row"><span style="font-size:11.5px;">朗读时压低至原音量的：<b data-role="duck-val-lbl">' + Number(state.settings.duckingPct) + '%</b></span>' +
           renderCustomSliderHtml('ducking', state.settings.duckingPct, true, 'max-width:165px;') + '</div>'
       ].join('');
 
-      const plotSummary = state.settings.enableKeywordSwitch ? ('关键词感应 · 阈值 ' + Number(state.settings.keywordThreshold || 2)) : '手动/标签模式';
       const plotBody = [
         '<div class="row"><span>角色音乐同时混播「全局音乐：通用」</span>' + renderSwitchHtml('includeGlobalFoldersInChar', state.settings.includeGlobalFoldersInChar) + '</div>',
         '<div class="row"><span>未配角色音乐时自动回退播放「全局音乐：通用」</span>' + renderSwitchHtml('fallbackToGlobal', state.settings.fallbackToGlobal) + '</div>',
@@ -14973,6 +14847,7 @@
           state.openDropdownKey = '';
           if (!state.authorMode) {
             state.editingTrackId = null;
+            state.editTrackDraft = null;
             state.editUrlTipOpenId = null;
           }
           refreshUI();
@@ -16007,8 +15882,6 @@
           await exportMusicPack('char');
         } else if (act === 'export-global-pack') {
           await exportMusicPack('global');
-        } else if (act === 'export-current') {
-          await exportMusicPack('current');
         } else if (act === 'export-all') {
           await exportMusicPack('all');
         } else if (act === 'import-pack-char') {
@@ -16382,6 +16255,10 @@
           }
           syncQrHelperQuickButton();
           const liveCh = getCurrentCharacterInfo();
+          if (liveCh.key === (inFlightCharSwitchKey || (state.currentChar && state.currentChar.key)) &&
+              (playLoadInFlight || Boolean(inFlightCharSwitchKey) || state.isPlaying || silentAutoplayPending)) {
+            return;
+          }
           const treatAsInitialBoot = Boolean(
             state.settings.autoPlayOnStartup !== false &&
             !userManuallyStoppedSinceBoot &&
@@ -16474,7 +16351,6 @@
       out.loopMode = LOOP_META[raw.loopMode] ? raw.loopMode : 'list';
       out.sizePreset = ['compact', 'normal', 'large', 'custom'].indexOf(raw.sizePreset) >= 0 ? raw.sizePreset : 'normal';
       out.playFailBehavior = raw.playFailBehavior === 'prev' ? 'prev' : 'skip_next';
-      out.quickBtnLocation = ['both', 'qr', 'wand'].indexOf(raw.quickBtnLocation) >= 0 ? raw.quickBtnLocation : 'qr';
       out.qrCustomActions = sanitizeQrCustomActions(raw.qrCustomActions);
       out.defaultCardExportFormat = ['ask', 'png', 'json'].indexOf(raw.defaultCardExportFormat) >= 0 ? raw.defaultCardExportFormat : 'ask';
       out.charSortMode = CHAR_SORT_MODES.some(function (m) { return m.id === raw.charSortMode; }) ? raw.charSortMode : 'default';
@@ -16962,11 +16838,10 @@
     }
 
     function mountGlobalWebAudioUnlockListener() {
-      const globalUnlockEvts = ['pointerdown', 'touchstart', 'mousedown', 'pointerup', 'touchend', 'mouseup', 'click', 'keydown', 'focusin'];
+      const globalUnlockEvts = ['pointerdown', 'touchstart', 'mousedown', 'pointerup', 'touchend', 'mouseup', 'click', 'keydown', 'focusin', 'wheel', 'touchmove'];
       const resumeOnceOrWhenSuspended = function () {
         if (!isAliveHost()) return;
-        configureAmbientAudioSession();
-        if (pausedByBackground || pausedByExternalAudio) return;
+        if (pausedByBackground) return;
         const ctx = getOrCreateSharedAudioContext();
         if (ctx && ctx.state !== 'running') {
           // Play a 1-frame silent buffer synchronously inside the user gesture so iOS Safari / WebKit / mobile WebViews
@@ -16997,10 +16872,17 @@
         document.addEventListener(evtName, resumeOnceOrWhenSuspended, true);
         window.addEventListener(evtName, resumeOnceOrWhenSuspended, true);
       });
-      const onPageShowOrFocus = function () {
+      const onPageShowOrFocus = function (ev) {
         if (!isAliveHost() || document.hidden) return;
-        if ((silentAutoplayPending || wantPlaying) && !pausedByBackground && !pausedByExternalAudio) {
+        if (ev && ev.persisted && state.settings.autoPlayOnStartup !== false && !userManuallyStoppedSinceBoot && !state.isPlaying && !playLoadInFlight) {
+          onCharacterOrChatChanged({ isStartup: true });
+          return;
+        }
+        if ((silentAutoplayPending || wantPlaying) && !pausedByBackground) {
           resumeOnceOrWhenSuspended();
+          if (typeof activeUnlockGestureFn === 'function') {
+            try { activeUnlockGestureFn(); } catch (e) {}
+          }
         }
       };
       window.addEventListener('pageshow', onPageShowOrFocus);
@@ -17115,19 +16997,20 @@
       }, 1800);
       initThemeTimers.push(bgMaintTid);
 
-      // Multi-step startup watcher: strictly respects `playLoadInFlight` so an in-flight song load/decode is NEVER aborted mid-way!
-      [220, 600, 1000, 1800, 3200, 5500, 9000].forEach(function (delayMs) {
+      // Multi-step startup/refresh watcher: triggers Hall & Character autoplay promptly at 260ms+ without aborting in-flight loads!
+      [260, 550, 1000, 1800, 3200, 5500, 9000].forEach(function (delayMs) {
         const settleTid = setTimeout(function () {
           if (!isAliveHost() || userManuallyStoppedSinceBoot) return;
           bindIframeUnlockTargets();
           const liveCh = getCurrentCharacterInfo();
-          const charChangedSilently = (liveCh.key !== state.currentChar.key) || (!playLoadInFlight && Boolean(lastAudioSettledCharKey) && liveCh.key !== lastAudioSettledCharKey);
+          const charChangedSilently = (liveCh.key !== state.currentChar.key) || (!playLoadInFlight && !inFlightCharSwitchKey && Boolean(lastAudioSettledCharKey) && liveCh.key !== lastAudioSettledCharKey);
           const needCharBootAutoplay = Boolean(
-            ((liveCh.isCharacter && !startupCharAutoplaySettled) || (!liveCh.isCharacter && !startupAutoplayTriggered && (stAppReadyObserved || delayMs >= 800))) &&
+            ((liveCh.isCharacter && !startupCharAutoplaySettled) || (!liveCh.isCharacter && !startupAutoplayTriggered && isTavernHostHydrated())) &&
             state.settings.autoPlayOnStartup !== false &&
             !state.isPlaying &&
             !silentAutoplayPending &&
             !playLoadInFlight &&
+            !inFlightCharSwitchKey &&
             !hasActivePendingCardConsent()
           );
           if (charChangedSilently || needCharBootAutoplay) {
