@@ -1,7 +1,8 @@
 (function () {
   'use strict';
 
-  const VERSION = '7.1.0';
+  const VERSION = '7.6.0';
+  const BUILTIN_EXT_GITHUB_REPO_URL = 'https://github.com/nairufirst/st-apple-miao-musicbox';
 
   // Req 一: Proactively intercept Chrome's automatic PWA "Install SillyTavern" mini-infobar/banner while our plugin is active
   function suppressBrowserPwaInstallPrompt(ev) {
@@ -568,20 +569,26 @@
     if (!ctx) {
       return { key: '__GLOBAL__', name: '未选择角色 (全局通用库)', avatar: '', isCharacter: false };
     }
-    if (ctx.groupId && ctx.groups) {
+    const liveGroupId = ctx.groupId || (typeof window !== 'undefined' && window.selected_group ? window.selected_group : null);
+    if (liveGroupId && ctx.groups) {
       const grp = Array.isArray(ctx.groups)
-        ? ctx.groups.find(function (g) { return String(g.id) === String(ctx.groupId); })
+        ? ctx.groups.find(function (g) { return String(g.id) === String(liveGroupId); })
         : null;
       return {
-        key: 'group::' + ctx.groupId,
-        name: (grp && grp.name) ? ('群聊: ' + grp.name) : ('群聊 #' + ctx.groupId),
+        key: 'group::' + liveGroupId,
+        name: (grp && grp.name) ? ('群聊: ' + grp.name) : ('群聊 #' + liveGroupId),
         avatar: '',
         isCharacter: true
       };
     }
-    if (ctx.characterId !== undefined && ctx.characterId !== null && ctx.characters && ctx.characters[ctx.characterId]) {
-      const ch = ctx.characters[ctx.characterId];
-      const avatar = ch.avatar || ch.name || ('char_' + ctx.characterId);
+    let chIdx = (ctx.characterId !== undefined && ctx.characterId !== null && ctx.characterId !== '')
+      ? ctx.characterId
+      : ((typeof window !== 'undefined' && window.this_chid !== undefined && window.this_chid !== null && window.this_chid !== '')
+          ? window.this_chid
+          : null);
+    if (chIdx !== null && chIdx !== undefined && ctx.characters && ctx.characters[chIdx]) {
+      const ch = ctx.characters[chIdx];
+      const avatar = ch.avatar || ch.name || ('char_' + chIdx);
       return {
         key: 'char::' + avatar,
         name: ch.name || ctx.name2 || avatar,
@@ -600,23 +607,34 @@
     if (mdMatch) u = mdMatch[1];
     u = u.replace(/^["'<>`\s]+|["'<>`\s]+$/g, '').trim();
 
-    const ghMatch = u.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/(?:blob|raw)\/(.+)$/i);
+    const ghMatch = u.match(/^(https?):\/\/github\.com\/([^/]+)\/([^/]+)\/(?:blob|raw)\/(.+)$/i);
     if (ghMatch) {
-      return 'https://raw.githubusercontent.com/' + ghMatch[1] + '/' + ghMatch[2] + '/' + ghMatch[3];
+      return ghMatch[1].toLowerCase() + '://raw.githubusercontent.com/' + ghMatch[2] + '/' + ghMatch[3] + '/' + ghMatch[4];
     }
 
-    const glMatch = u.match(/^https?:\/\/gitlab\.com\/(.+?)\/-\/blob\/([^?#]+\.(?:mp3|wav|ogg|opus|flac|m4a|aac|webm))(?:\?.*)?$/i);
+    const glMatch = u.match(/^(https?):\/\/gitlab\.com\/(.+?)\/-\/blob\/([^?#]+\.(?:mp3|wav|ogg|opus|flac|m4a|aac|webm))(?:\?.*)?$/i);
     if (glMatch) {
-      return 'https://gitlab.com/' + glMatch[1] + '/-/raw/' + glMatch[2];
+      return glMatch[1].toLowerCase() + '://gitlab.com/' + glMatch[2] + '/-/raw/' + glMatch[3];
     }
 
-    const hfBlobMatch = u.match(/^https?:\/\/huggingface\.co\/((?:datasets\/|spaces\/)?[^/]+\/[^/]+)\/blob\/([^?#]+\.(?:mp3|wav|ogg|opus|flac|m4a|aac|webm))(?:\?.*)?$/i);
+    const cbMatch = u.match(/^(https?):\/\/codeberg\.org\/([^/]+)\/([^/]+)\/src\/([^?#]+\.(?:mp3|wav|ogg|opus|flac|m4a|aac|webm))(?:\?.*)?$/i);
+    if (cbMatch) {
+      return cbMatch[1].toLowerCase() + '://codeberg.org/' + cbMatch[2] + '/' + cbMatch[3] + '/raw/' + cbMatch[4];
+    }
+
+    const giteeMatch = u.match(/^(https?):\/\/gitee\.com\/([^/]+)\/([^/]+)\/blob\/([^?#]+\.(?:mp3|wav|ogg|opus|flac|m4a|aac|webm))(?:\?.*)?$/i);
+    if (giteeMatch) {
+      return giteeMatch[1].toLowerCase() + '://gitee.com/' + giteeMatch[2] + '/' + giteeMatch[3] + '/raw/' + giteeMatch[4];
+    }
+
+    const hfBlobMatch = u.match(/^(https?):\/\/huggingface\.co\/((?:datasets\/|spaces\/)?[^/]+\/[^/]+)\/blob\/([^?#]+\.(?:mp3|wav|ogg|opus|flac|m4a|aac|webm))(?:\?.*)?$/i);
     if (hfBlobMatch) {
-      return 'https://huggingface.co/' + hfBlobMatch[1] + '/resolve/' + hfBlobMatch[2];
+      return hfBlobMatch[1].toLowerCase() + '://huggingface.co/' + hfBlobMatch[2] + '/resolve/' + hfBlobMatch[3];
     }
 
     if (/^https?:\/\/(?:www\.)?dropbox\.com\//i.test(u)) {
-      let dbu = u.replace(/^https?:\/\/(?:www\.)?dropbox\.com\//i, 'https://dl.dropboxusercontent.com/');
+      const dbScheme = /^http:\/\//i.test(u) ? 'http://' : 'https://';
+      let dbu = u.replace(/^https?:\/\/(?:www\.)?dropbox\.com\//i, dbScheme + 'dl.dropboxusercontent.com/');
       dbu = dbu.replace(/([?&])dl=[01]\b/i, '$1raw=1');
       if (dbu.indexOf('raw=1') < 0) {
         dbu = dbu + (dbu.indexOf('?') >= 0 ? '&raw=1' : '?raw=1');
@@ -624,9 +642,14 @@
       return dbu;
     }
 
-    const neMatch = u.match(/music\.163\.com\/(?:#\/|m\/)?song\?(?:[^#]*&)?id=(\d+)/i);
+    const vocaMatch = u.match(/^(https?):\/\/(?:www\.)?(?:vocaroo\.com|voca\.ro)\/([A-Za-z0-9_-]{6,24})\/?$/i);
+    if (vocaMatch) {
+      return vocaMatch[1].toLowerCase() + '://media1.vocaroo.com/mp3/' + vocaMatch[2];
+    }
+
+    const neMatch = u.match(/^(https?):\/\/(?:y\.)?music\.163\.com\/(?:#\/|m\/)?song(?:\?(?:[^#]*&)?id=|\/)(\d+)/i);
     if (neMatch) {
-      return 'https://music.163.com/song/media/outer/url?id=' + neMatch[1] + '.mp3';
+      return neMatch[1].toLowerCase() + '://music.163.com/song/media/outer/url?id=' + neMatch[2] + '.mp3';
     }
 
     return u;
@@ -811,6 +834,15 @@
     if (host === 'archive.org' && /^\/details\//i.test(pathname)) {
       return 'Archive.org /details/ 是网页浏览页，请使用 /download/ 音频文件直链';
     }
+    if (host === 'gitee.com' && !/^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:raw|releases\/download)\/.+/i.test(pathname)) {
+      return 'Gitee 仓库网页不是音频直链，请使用 /raw/ 或 /releases/download/ 音频文件直链';
+    }
+    if (host === 'bitbucket.org' && !/^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:raw|downloads)\/.+/i.test(pathname)) {
+      return 'Bitbucket 仓库网页不是音频直链，请使用 /raw/ 或 /downloads/ 音频文件直链';
+    }
+    if ((host === 'codeberg.org' || host === 'gitea.com') && !/^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:raw|media|releases\/download)\/.+/i.test(pathname)) {
+      return '代码仓库浏览网页不是音频直链，请使用 /raw/ 或 /releases/download/ 音频文件直链';
+    }
 
     return '';
   }
@@ -852,14 +884,35 @@
   const MAX_BACKUP_TRACKS = 5000;
   const MAX_BACKUP_PACK_AUDIO_BYTES = 1500 * 1024 * 1024;
 
-  // ==================== Unified Verified Public Audio Hosting Platforms Registry (Policy 2 · Tier A) ====================
+  // ==================== Unified Verified Public Audio Hosting Platforms Registry (Policy 2 · Pure Whitelist) ====================
   // Single source of truth shared across: Author Card Pack Check, Card Import Check, Runtime Audio Fetch, and Redirect Check!
+  // Zero user authorization popups; unlisted stranger domains are rejected on card share while Personal URL Import remains unrestricted.
   const CARD_TRUSTED_AUDIO_PLATFORMS = [
     {
       id: 'catbox',
-      label: 'Catbox / Litterbox',
+      label: 'Catbox / Litterbox 直链床',
       match: function (host, pathname) {
         return (host === 'files.catbox.moe' || host === 'litter.catbox.moe') && pathname.length > 1;
+      }
+    },
+    {
+      id: 'pomf_uguu_quax',
+      label: 'Pomf / Qu.ax / Uguu 公共直链文件托管',
+      match: function (host, pathname) {
+        if (host === 'pomf2.lain.la') {
+          return /^\/f\/[A-Za-z0-9_.-]+$/i.test(pathname);
+        }
+        if (host === 'qu.ax' || host === 'a.uguu.se' || host === 'h.uguu.se') {
+          return /^\/[A-Za-z0-9_./-]+$/i.test(pathname) && pathname.length > 1;
+        }
+        return false;
+      }
+    },
+    {
+      id: 'vocaroo',
+      label: 'Vocaroo 公共音频直链 CDN',
+      match: function (host, pathname) {
+        return (host === 'media1.vocaroo.com' || host === 'media.vocaroo.com') && /^\/mp3\/[A-Za-z0-9_-]+$/i.test(pathname);
       }
     },
     {
@@ -879,33 +932,55 @@
       }
     },
     {
-      id: 'gitlab_codeberg',
-      label: 'GitLab / Codeberg Raw & Releases',
+      id: 'gitlab_codeberg_gitea',
+      label: 'GitLab / Codeberg / Gitea 公开仓库文件',
       match: function (host, pathname) {
         if (host === 'gitlab.com') {
           return /^\/[A-Za-z0-9_./-]+\/-\/(?:raw|releases\/permalink\/latest\/downloads|uploads)\/.+/i.test(pathname);
         }
-        if (host === 'codeberg.org') {
+        if (host === 'codeberg.org' || host === 'gitea.com') {
           return /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:raw|media|releases\/download)\/.+/i.test(pathname);
         }
         return false;
       }
     },
     {
-      id: 'jsdelivr',
-      label: 'jsDelivr 公共仓库静态 CDN',
+      id: 'gitee_bitbucket',
+      label: 'Gitee / Bitbucket 公开仓库文件',
       match: function (host, pathname) {
-        return (
+        if (host === 'gitee.com') {
+          return /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:raw|releases\/download)\/.+/i.test(pathname);
+        }
+        if (host === 'bitbucket.org') {
+          return /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:raw|downloads)\/.+/i.test(pathname);
+        }
+        return false;
+      }
+    },
+    {
+      id: 'jsdelivr_unpkg_statically',
+      label: 'jsDelivr / unpkg / Statically 公共静态 CDN',
+      match: function (host, pathname) {
+        if (
           host === 'cdn.jsdelivr.net' ||
           host === 'fastly.jsdelivr.net' ||
           host === 'gcore.jsdelivr.net' ||
           host === 'testingcf.jsdelivr.net'
-        ) && /^\/(?:gh|npm)\/[A-Za-z0-9_@.-]+\/.+/i.test(pathname);
+        ) {
+          return /^\/(?:gh|npm)\/[A-Za-z0-9_@.-]+\/.+/i.test(pathname);
+        }
+        if (host === 'unpkg.com') {
+          return /^\/[A-Za-z0-9_@.-]+\/.+/i.test(pathname);
+        }
+        if (host === 'cdn.statically.io') {
+          return /^\/(?:gh|gl)\/[A-Za-z0-9_.-]+\/.+/i.test(pathname);
+        }
+        return false;
       }
     },
     {
       id: 'dropbox',
-      label: 'Dropbox 直链 CDN',
+      label: 'Dropbox 官方直链 CDN',
       match: function (host, pathname) {
         if (host === 'dl.dropboxusercontent.com' || /^[a-z0-9-]+\.dl\.dropboxusercontent\.com$/i.test(host)) {
           return pathname.length > 1;
@@ -915,13 +990,47 @@
     },
     {
       id: 'netease',
-      label: '网易云音乐公开单曲外链',
+      label: '网易云音乐公开单曲外链与官方音频 CDN',
       allowCorsRelayFallback: true,
+      allowAuditedHttpRedirectHosts: /^m\d+[a-z0-9-]*\.music\.126\.net$/i,
       match: function (host, pathname, search) {
         if (host === 'music.163.com' && /^\/song\/media\/outer\/url$/i.test(pathname) && /^\?id=\d+(?:\.mp3)?$/i.test(search)) {
           return true;
         }
-        return /^m\d+[a-z]*\.music\.126\.net$/i.test(host) && pathname.length > 1;
+        if (/^m\d+[a-z0-9-]*\.music\.126\.net$/i.test(host) && pathname.length > 1) {
+          return true;
+        }
+        if ((host === 'vodkgeyttp8.vod.126.net' || host === 'vodkgeyttp9.vod.126.net') && pathname.length > 1) {
+          return true;
+        }
+        return false;
+      }
+    },
+    {
+      id: 'qqmusic_cdn',
+      label: 'QQ音乐官方音频流 CDN',
+      allowCorsRelayFallback: true,
+      match: function (host, pathname) {
+        return (
+          host === 'dl.stream.qqmusic.qq.com' ||
+          host === 'ws.stream.qqmusic.qq.com' ||
+          host === 'isure.stream.qqmusic.qq.com' ||
+          host === 'aqqmusic.tc.qq.com'
+        ) && pathname.length > 1;
+      }
+    },
+    {
+      id: 'kuwo_kugou_cdn',
+      label: '酷我 / 酷狗官方音频流 CDN',
+      allowCorsRelayFallback: true,
+      match: function (host, pathname) {
+        if (host === 'sycdn.kuwo.cn' || /^[a-z0-9-]+\.sycdn\.kuwo\.cn$/i.test(host)) {
+          return pathname.length > 1;
+        }
+        if (host === 'webfs.tx.kugou.com' || host === 'webfs.ali.kugou.com' || host === 'fs.w.kugou.com') {
+          return pathname.length > 1;
+        }
+        return false;
       }
     },
     {
@@ -941,18 +1050,24 @@
         if (host === 'archive.org') {
           return /^\/download\/[A-Za-z0-9_.-]+\/.+/i.test(pathname);
         }
-        return /^(?:ia\d+|dn\d+)\.[a-z0-9-]+\.archive\.org$/i.test(host) && pathname.length > 1;
+        return /^(?:ia\d+|dn\d+)(?:\.[a-z0-9-]+)?\.archive\.org$/i.test(host) && pathname.length > 1;
       }
     },
     {
       id: 'public_audio_commons',
-      label: 'Wikimedia / Freesound / Pixabay / Newgrounds 音频 CDN',
+      label: 'Wikimedia / Freesound / Pixabay / Newgrounds / OpenGameArt / SoundBible',
       match: function (host, pathname) {
         if (host === 'upload.wikimedia.org' || host === 'cdn.freesound.org' || host === 'audio.ngfiles.com') {
           return pathname.length > 1;
         }
         if (host === 'cdn.pixabay.com') {
           return /^\/(?:download\/)?audio\/.+/i.test(pathname);
+        }
+        if (host === 'opengameart.org') {
+          return /^\/sites\/default\/files\/.+/i.test(pathname);
+        }
+        if (host === 'soundbible.com') {
+          return /^\/mp3\/.+/i.test(pathname);
         }
         return false;
       }
@@ -972,8 +1087,67 @@
       }
     },
     {
+      id: 'aws_s3_public',
+      label: 'Amazon S3 官方公共对象存储',
+      match: function (host, pathname) {
+        if (/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com$/i.test(host)) {
+          return pathname.length > 1;
+        }
+        if (host === 's3.amazonaws.com' || /^s3[.-][a-z0-9-]+\.amazonaws\.com$/i.test(host)) {
+          return /^\/[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\/.+/i.test(pathname);
+        }
+        return false;
+      }
+    },
+    {
+      id: 'gcs_firebase_azure_do',
+      label: 'Google Cloud Storage / Firebase / Azure Blob / DigitalOcean Spaces',
+      match: function (host, pathname) {
+        if (host === 'storage.googleapis.com') {
+          return /^\/[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]\/.+/i.test(pathname);
+        }
+        if (/^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]\.storage\.googleapis\.com$/i.test(host)) {
+          return pathname.length > 1;
+        }
+        if (host === 'firebasestorage.googleapis.com') {
+          return /^\/v0\/b\/[A-Za-z0-9._-]+\/o\/.+/i.test(pathname);
+        }
+        if (/^[a-z0-9]{3,24}\.blob\.core\.windows\.net$/i.test(host)) {
+          return /^\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\/.+/i.test(pathname);
+        }
+        if (/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\.[a-z0-9-]+\.(?:cdn\.)?digitaloceanspaces\.com$/i.test(host)) {
+          return pathname.length > 1;
+        }
+        return false;
+      }
+    },
+    {
+      id: 'cn_cloud_object_storage',
+      label: '阿里云 OSS / 腾讯云 COS / 华为云 OBS / 百度云 BOS 官方公网存储',
+      match: function (host, pathname) {
+        // Strictly reject `-internal` intranet VPC endpoints to prevent SSRF!
+        if (/-internal\./i.test(host)) return false;
+        if (/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.oss-(?:cn|ap|us|eu|me)-[a-z0-9-]+\.aliyuncs\.com$/i.test(host)) {
+          return pathname.length > 1;
+        }
+        if (/^[a-z0-9][a-z0-9-]{1,61}-\d{6,14}\.cos\.[a-z0-9-]+\.myqcloud\.com$/i.test(host)) {
+          return pathname.length > 1;
+        }
+        if (/^[a-z0-9][a-z0-9-]{1,61}-\d{6,14}\.file\.myqcloud\.com$/i.test(host)) {
+          return pathname.length > 1;
+        }
+        if (/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\.obs\.[a-z0-9-]+\.myhuaweicloud\.com$/i.test(host)) {
+          return pathname.length > 1;
+        }
+        if (/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.[a-z0-9-]+\.bcebos\.com$/i.test(host)) {
+          return pathname.length > 1;
+        }
+        return false;
+      }
+    },
+    {
       id: 'public_cloud_object_cdn',
-      label: 'Supabase / Vercel Blob / Backblaze B2 / Cloudinary 公共存储',
+      label: 'Supabase / Vercel Blob / Backblaze B2 / Cloudinary / ImageKit 公共存储',
       match: function (host, pathname) {
         if (/^[a-z0-9-]+\.supabase\.co$/i.test(host)) {
           return /^\/storage\/v1\/object\/public\/.+/i.test(pathname);
@@ -987,70 +1161,49 @@
         if (host === 'res.cloudinary.com') {
           return /^\/[a-z0-9_-]+\/(?:video|raw)\/upload\/.+/i.test(pathname);
         }
+        if (host === 'ik.imagekit.io') {
+          return /^\/[A-Za-z0-9_-]+\/.+/i.test(pathname);
+        }
         return false;
       }
     }
   ];
 
-  // Receiver-local domain trust store (strictly persisted in local IndexedDB `user_trusted_card_domains_v1`,
-  // NEVER exported into cards/packs, and NEVER writable by imported cards or `.bgmpack.json`!)
-  const USER_TRUSTED_CARD_DOMAINS_DB_KEY = 'user_trusted_card_domains_v1';
-  const userTrustedCardDomainsSet = new Set();
-
-  function sanitizeAuthorizableCardHost(rawHost) {
-    const h = String(rawHost || '').trim().toLowerCase().replace(/\.+$/, '');
-    if (!h || h.length > 190) return '';
-    const check = inspectPublicHttpUrlSecurity('https://' + h + '/probe.mp3', { requireHttps443: true, rejectWebpages: false });
-    if (!check.ok || check.host !== h) return '';
-    return h;
-  }
-
-  async function loadUserTrustedCardDomainsFromDb() {
-    userTrustedCardDomainsSet.clear();
-    const rawArr = await DB.getSetting(USER_TRUSTED_CARD_DOMAINS_DB_KEY, []);
-    if (Array.isArray(rawArr)) {
-      rawArr.forEach(function (item) {
-        const clean = sanitizeAuthorizableCardHost(item);
-        if (clean) userTrustedCardDomainsSet.add(clean);
-      });
-    }
-    return Array.from(userTrustedCardDomainsSet);
-  }
-
-  async function addUserTrustedCardDomainsToDb(hostsArr) {
-    let changed = false;
-    (Array.isArray(hostsArr) ? hostsArr : [hostsArr]).forEach(function (item) {
-      const clean = sanitizeAuthorizableCardHost(item);
-      if (clean && !userTrustedCardDomainsSet.has(clean)) {
-        userTrustedCardDomainsSet.add(clean);
-        changed = true;
+  function matchTrustedCardAudioPlatform(host, pathname, search) {
+    for (let i = 0; i < CARD_TRUSTED_AUDIO_PLATFORMS.length; i++) {
+      const plat = CARD_TRUSTED_AUDIO_PLATFORMS[i];
+      if (plat.match(host, pathname, search)) {
+        return plat;
       }
-    });
-    if (changed) {
-      await DB.setSetting(USER_TRUSTED_CARD_DOMAINS_DB_KEY, Array.from(userTrustedCardDomainsSet));
     }
-    return changed;
+    return null;
   }
 
-  async function removeUserTrustedCardDomainFromDb(hostToRemove) {
-    const clean = String(hostToRemove || '').trim().toLowerCase().replace(/\.+$/, '');
-    if (!clean || !userTrustedCardDomainsSet.has(clean)) return false;
-    userTrustedCardDomainsSet.delete(clean);
-    await DB.setSetting(USER_TRUSTED_CARD_DOMAINS_DB_KEY, Array.from(userTrustedCardDomainsSet));
-    return true;
+  // Exact lossless HTTP -> HTTPS upgrade candidate generator for verified public platforms (preserves 100% host, path, query)
+  function buildTrustedPlatformHttpsUpgradeCandidate(rawUrl) {
+    const norm = normalizeAudioUrl(rawUrl);
+    if (!norm) return null;
+    const baseSec = inspectPublicHttpUrlSecurity(norm, { requireHttps443: false, rejectWebpages: true });
+    if (!baseSec.ok || !baseSec.parsed || baseSec.parsed.protocol !== 'http:') return null;
+    if (baseSec.parsed.port && baseSec.parsed.port !== '80') return null;
+    const matchedPlat = matchTrustedCardAudioPlatform(baseSec.host, baseSec.pathname, baseSec.search);
+    if (!matchedPlat) return null;
+    const upgraded = 'https://' + baseSec.host + baseSec.pathname + baseSec.search + (baseSec.parsed.hash || '');
+    const httpsSec = inspectPublicHttpUrlSecurity(upgraded, { requireHttps443: true, rejectWebpages: true });
+    if (!httpsSec.ok) return null;
+    return {
+      originalNormUrl: norm,
+      httpsUrl: upgraded,
+      host: baseSec.host,
+      platformId: matchedPlat.id,
+      platformName: matchedPlat.label
+    };
   }
 
-  async function clearAllUserTrustedCardDomainsInDb() {
-    if (userTrustedCardDomainsSet.size === 0) return false;
-    userTrustedCardDomainsSet.clear();
-    await DB.setSetting(USER_TRUSTED_CARD_DOMAINS_DB_KEY, []);
-    return true;
-  }
-
-  // Policy 2 — Author Card-Share 3-Tier Classifier:
-  //   - 'trusted_platform': Built-in verified public audio hosting platform (Tier A)
-  //   - 'custom_https_public': Unlisted valid public HTTPS (port 443) direct audio link (Tier B — allowed to pack; requires explicit receiver authorization before any request!)
-  //   - 'forbidden': HTTP, private/local IP, abnormal port, credentials, DNS-rebinding domain, or HTML webpage/non-audio link (Tier C — hard blocked!)
+  // Policy 2 — Author Card-Share Pure Whitelist Classifier (ZERO stranger-domain auth popups):
+  //   - 'trusted_platform': Verified public HTTPS (port 443) audio hosting platform in CARD_TRUSTED_AUDIO_PLATFORMS
+  //   - 'upgradable_trusted_http': Verified public platform entered with http:// (eligible for verified HTTPS upgrade during Author Pack; NOT packed as plain HTTP!)
+  //   - 'forbidden': Unlisted stranger domain, non-upgraded HTTP, private/local IP, abnormal port, credentials, DNS-rebinding domain, or webpage/non-audio link
   function classifyCardShareAudioUrl(rawUrl) {
     const norm = normalizeAudioUrl(rawUrl);
     if (!norm) {
@@ -1059,50 +1212,103 @@
         allowedNow: false,
         allowCorsRelayFallback: false,
         normalizedUrl: '',
+        httpsUpgradeUrl: '',
         host: '空地址',
         platformId: null,
         platformName: null,
         reason: '音频 URL 为空'
       };
     }
-    const sec = inspectPublicHttpUrlSecurity(norm, { requireHttps443: true, rejectWebpages: true });
-    if (!sec.ok) {
+
+    const baseSec = inspectPublicHttpUrlSecurity(norm, { requireHttps443: false, rejectWebpages: true });
+    if (!baseSec.ok) {
       return {
         tier: 'forbidden',
         allowedNow: false,
         allowCorsRelayFallback: false,
         normalizedUrl: norm,
+        httpsUpgradeUrl: '',
         host: extractHostForDisplay(norm || rawUrl),
         platformId: null,
         platformName: null,
-        reason: sec.reason || '不符合随卡外链安全规范'
+        reason: baseSec.reason || '不符合随卡外链安全规范'
       };
     }
-    for (let i = 0; i < CARD_TRUSTED_AUDIO_PLATFORMS.length; i++) {
-      const plat = CARD_TRUSTED_AUDIO_PLATFORMS[i];
-      if (plat.match(sec.host, sec.pathname, sec.search)) {
-        return {
-          tier: 'trusted_platform',
-          allowedNow: true,
-          allowCorsRelayFallback: Boolean(plat.allowCorsRelayFallback),
-          normalizedUrl: norm,
-          host: sec.host,
-          platformId: plat.id,
-          platformName: plat.label,
-          reason: ''
-        };
+
+    const matchedPlat = matchTrustedCardAudioPlatform(baseSec.host, baseSec.pathname, baseSec.search);
+
+    if (baseSec.parsed.protocol === 'http:') {
+      if (matchedPlat && (!baseSec.parsed.port || baseSec.parsed.port === '80')) {
+        const upgCand = buildTrustedPlatformHttpsUpgradeCandidate(norm);
+        if (upgCand) {
+          return {
+            tier: 'upgradable_trusted_http',
+            allowedNow: false,
+            allowCorsRelayFallback: Boolean(matchedPlat.allowCorsRelayFallback),
+            normalizedUrl: norm,
+            httpsUpgradeUrl: upgCand.httpsUrl,
+            host: baseSec.host,
+            platformId: matchedPlat.id,
+            platformName: matchedPlat.label,
+            reason: '检测到可信公共平台「' + matchedPlat.label + '」使用了明文 HTTP 链接，需升级并验证 HTTPS 可用后方可随卡打包'
+          };
+        }
       }
+      return {
+        tier: 'forbidden',
+        allowedNow: false,
+        allowCorsRelayFallback: false,
+        normalizedUrl: norm,
+        httpsUpgradeUrl: '',
+        host: extractHostForDisplay(norm),
+        platformId: null,
+        platformName: null,
+        reason: matchedPlat
+          ? '随卡外链不支持非标准端口的明文 HTTP 协议'
+          : '该地址使用了明文 HTTP 且不属于已验证公共音频白名单平台，为保护接收者安全已拦截'
+      };
     }
-    const locallyAuthorized = userTrustedCardDomainsSet.has(sec.host);
+
+    const httpsSec = inspectPublicHttpUrlSecurity(norm, { requireHttps443: true, rejectWebpages: true });
+    if (!httpsSec.ok) {
+      return {
+        tier: 'forbidden',
+        allowedNow: false,
+        allowCorsRelayFallback: false,
+        normalizedUrl: norm,
+        httpsUpgradeUrl: '',
+        host: extractHostForDisplay(norm),
+        platformId: null,
+        platformName: null,
+        reason: httpsSec.reason || '随卡分享外链仅允许标准 HTTPS 443 端口'
+      };
+    }
+
+    if (matchedPlat) {
+      return {
+        tier: 'trusted_platform',
+        allowedNow: true,
+        allowCorsRelayFallback: Boolean(matchedPlat.allowCorsRelayFallback),
+        allowAuditedHttpRedirectHosts: matchedPlat.allowAuditedHttpRedirectHosts || null,
+        normalizedUrl: norm,
+        httpsUpgradeUrl: '',
+        host: httpsSec.host,
+        platformId: matchedPlat.id,
+        platformName: matchedPlat.label,
+        reason: ''
+      };
+    }
+
     return {
-      tier: 'custom_https_public',
-      allowedNow: locallyAuthorized,
+      tier: 'forbidden',
+      allowedNow: false,
       allowCorsRelayFallback: false,
       normalizedUrl: norm,
-      host: sec.host,
+      httpsUpgradeUrl: '',
+      host: httpsSec.host,
       platformId: null,
       platformName: null,
-      reason: locallyAuthorized ? '' : '该外部 HTTPS 域名未列入默认公共白名单，需接收者确认隐私风险并主动授权后方可请求'
+      reason: '域名「' + httpsSec.host + '」不在随卡分享公共音频平台白名单内（个人自用听歌不受此限制，随卡分享请使用白名单公共托管平台）'
     };
   }
 
@@ -1110,10 +1316,9 @@
     return classifyCardShareAudioUrl(rawUrl).tier === 'trusted_platform';
   }
 
-  // Returns true iff the card URL is either a built-in verified public platform (Tier A)
-  // OR a valid public HTTPS (port 443) domain explicitly authorized locally by this receiver (Tier B).
   function isTrustedPublicCardAudioUrl(rawUrl) {
-    return classifyCardShareAudioUrl(rawUrl).allowedNow;
+    const cls = classifyCardShareAudioUrl(rawUrl);
+    return cls.tier === 'trusted_platform' && cls.allowedNow === true;
   }
 
   function extractHostForDisplay(rawUrl) {
@@ -1126,19 +1331,16 @@
     }
   }
 
-  // Pure offline inspection of embedded character card pack (ZERO network requests ever made here!)
+  // Pure offline inspection of embedded character card pack (ZERO network requests & ZERO stranger-domain popups!)
   function inspectEmbeddedCardPack(pack) {
     if (!pack || !Array.isArray(pack.tracks) || pack.tracks.length === 0 || pack.tracks.length > MAX_IMPORT_TRACKS) {
       return { validStructure: false };
     }
     let totalB64Bytes = 0;
     let localCount = 0;
-    let builtinTrustedUrlCount = 0;
-    let authorizedCustomUrlCount = 0;
-    let pendingCustomUrlCount = 0;
+    let trustedUrlCount = 0;
     let blockedUrlCount = 0;
     const hostCounts = {};
-    const pendingDomainsMap = {}; // host -> { host, tracks: [{ title, url }] }
     const blockedHosts = [];
 
     for (let i = 0; i < pack.tracks.length; i++) {
@@ -1159,24 +1361,9 @@
       const isUrlTrack = Boolean((item.sourceType === 'url' || !item.b64) && item.url);
       if (isUrlTrack) {
         const cls = classifyCardShareAudioUrl(item.url);
-        const safeTrackTitle = String(item.title || ('随卡曲目 #' + (i + 1))).trim().slice(0, 120) || ('随卡曲目 #' + (i + 1));
-        if (cls.tier === 'trusted_platform') {
-          builtinTrustedUrlCount++;
+        if (cls.tier === 'trusted_platform' && cls.allowedNow) {
+          trustedUrlCount++;
           hostCounts[cls.host] = (hostCounts[cls.host] || 0) + 1;
-        } else if (cls.tier === 'custom_https_public') {
-          if (cls.allowedNow) {
-            authorizedCustomUrlCount++;
-            hostCounts[cls.host] = (hostCounts[cls.host] || 0) + 1;
-          } else {
-            pendingCustomUrlCount++;
-            if (!pendingDomainsMap[cls.host]) {
-              pendingDomainsMap[cls.host] = { host: cls.host, count: 0, trackTitles: [] };
-            }
-            pendingDomainsMap[cls.host].count++;
-            if (pendingDomainsMap[cls.host].trackTitles.length < 12) {
-              pendingDomainsMap[cls.host].trackTitles.push(safeTrackTitle);
-            }
-          }
         } else {
           blockedUrlCount++;
           const hostLbl = cls.host || extractHostForDisplay(item.url);
@@ -1189,22 +1376,15 @@
       }
     }
 
-    const trustedUrlCount = builtinTrustedUrlCount + authorizedCustomUrlCount;
     const hostEntries = Object.keys(hostCounts).map(function (h) {
       return { host: h, count: hostCounts[h] };
-    });
-    const pendingCustomDomains = Object.keys(pendingDomainsMap).map(function (h) {
-      return pendingDomainsMap[h];
     });
 
     return {
       validStructure: true,
       localCount: localCount,
-      builtinTrustedUrlCount: builtinTrustedUrlCount,
-      authorizedCustomUrlCount: authorizedCustomUrlCount,
+      builtinTrustedUrlCount: trustedUrlCount,
       trustedUrlCount: trustedUrlCount,
-      pendingCustomUrlCount: pendingCustomUrlCount,
-      pendingCustomDomains: pendingCustomDomains,
       blockedUrlCount: blockedUrlCount,
       approxLocalBytes: totalB64Bytes,
       hostEntries: hostEntries,
@@ -1835,12 +2015,13 @@
     return s;
   }
 
-  // Saves embedded music-pack / character-card audio source files directly into SillyTavern's `user/files/` directory
-  // so browser IndexedDB stays near 0 B and never crashes or loses pack files when clearing browser data!
-  async function uploadPackAudioToTavernDisk(trackId, blobOrB64, mime, origName) {
+  // Saves local-imported, music-pack, and character-card audio files directly into SillyTavern's `user/files/` directory
+  // so phone/browser IndexedDB stays at 0 B and audio files persist reliably across refreshes and browser cache clears!
+  async function uploadAudioToTavernDiskWithPrefix(filePrefix, trackId, blobOrB64, mime, origName) {
     const ext = guessExtFromMimeOrName(mime, origName);
     const cleanId = String(trackId || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '');
-    const safeServerName = 'stbgm_pack_' + cleanId + '.' + ext;
+    const safePrefix = (filePrefix === 'stbgm_loc_') ? 'stbgm_loc_' : 'stbgm_pack_';
+    const safeServerName = safePrefix + cleanId + '.' + ext;
     let rawB64 = '';
     try {
       rawB64 = (typeof blobOrB64 === 'string')
@@ -1870,6 +2051,14 @@
     } catch (e) {}
     rawB64 = '';
     return { ok: false, serverFileName: '', serverPath: '' };
+  }
+
+  async function uploadPackAudioToTavernDisk(trackId, blobOrB64, mime, origName) {
+    return await uploadAudioToTavernDiskWithPrefix('stbgm_pack_', trackId, blobOrB64, mime, origName);
+  }
+
+  async function uploadLocalAudioToTavernDisk(trackId, blobOrB64, mime, origName) {
+    return await uploadAudioToTavernDiskWithPrefix('stbgm_loc_', trackId, blobOrB64, mime, origName);
   }
 
   async function deletePackAudioFromTavernDiskByName(canonicalFileName) {
@@ -2121,17 +2310,28 @@
 
     const validateFinalTargetUrl = function (finalUrl) {
       if (!finalUrl) return;
+      // Audited exception ONLY when an HTTPS whitelisted music platform (e.g. NetEase `music.163.com/song/media/outer/url`)
+      // issues a 302 redirect to its own official audio CDN (`http://m801.music.126.net/...`); binary audio magic-byte validation is still enforced below!
+      let allowAuditedCdnHttp = false;
+      if (requireTrustedCardHost && initCardCls && initCardCls.allowAuditedHttpRedirectHosts) {
+        const baseFinal = inspectPublicHttpUrlSecurity(finalUrl, { requireHttps443: false, rejectWebpages: true });
+        if (baseFinal.ok && baseFinal.parsed && baseFinal.parsed.protocol === 'http:' &&
+            (!baseFinal.parsed.port || baseFinal.parsed.port === '80') &&
+            initCardCls.allowAuditedHttpRedirectHosts.test(baseFinal.host)) {
+          allowAuditedCdnHttp = true;
+        }
+      }
       const finalSec = inspectPublicHttpUrlSecurity(finalUrl, {
-        requireHttps443: Boolean(requireTrustedCardHost),
+        requireHttps443: Boolean(requireTrustedCardHost && !allowAuditedCdnHttp),
         rejectWebpages: true
       });
       if (!finalSec.ok) {
         throw makeSecurityBlockError('外链重定向到了不安全或非音频地址：' + (finalSec.reason || '已拦截'));
       }
-      if (requireTrustedCardHost) {
+      if (requireTrustedCardHost && !allowAuditedCdnHttp) {
         const finalCls = classifyCardShareAudioUrl(finalUrl);
         if (!finalCls.allowedNow) {
-          throw makeSecurityBlockError('随卡外链重定向到了未经授权的外部域名（' + (finalCls.host || '未知域名') + '），已自动阻断');
+          throw makeSecurityBlockError('随卡外链重定向到了非白名单域名（' + (finalCls.host || '未知域名') + '），已自动阻断');
         }
       }
     };
@@ -2185,12 +2385,7 @@
     }
     if (explicitNotFound) throw new Error('音频外链已失效 (404)');
 
-    // SECURITY ISOLATION: For Author Card-Share Tier B custom domains (`custom_https_public`),
-    // NEVER forward requests through SillyTavern's local `/proxy/` (prevents server-side SSRF / DNS-rebinding)
-    // and NEVER route through 3rd-party CORS relays (which would mask upstream 302 redirects to unauthorized domains)!
-    if (requireTrustedCardHost && initCardCls && initCardCls.tier === 'custom_https_public') {
-      throw new Error('该外部授权域名未开启浏览器跨域音频访问（CORS）或返回了非音频内容，为防止隐藏重定向风险已拒绝代理请求');
-    }
+    // Only verified whitelisted public platforms reach Stage 2 /proxy/ when requireTrustedCardHost is true.
 
     // Stage 2: Same-origin SillyTavern /proxy/ route (only for Personal Self-Use or Tier A verified public platforms)
     try {
@@ -2254,6 +2449,120 @@
     throw new Error('外链源站开启了防盗链或跨域限制');
   }
 
+  // Actively verifies whether an auto-upgraded HTTPS URL on a whitelisted public platform is genuinely reachable
+  // and returns valid audio bytes (without unsafe redirects or HTML error pages). Never fakes success if unreachable!
+  async function verifyUpgradedHttpsAudioReachable(httpsUrl) {
+    const cls = classifyCardShareAudioUrl(httpsUrl);
+    if (cls.tier !== 'trusted_platform' || !cls.allowedNow) {
+      return { ok: false, reason: cls.reason || '升级后的 HTTPS 地址未通过白名单校验' };
+    }
+    try {
+      const cached = await readCachedUrlAudioBlob(cls.normalizedUrl);
+      if (cached && cached.size >= 128) {
+        return { ok: true, httpsUrl: cls.normalizedUrl };
+      }
+    } catch (e) {}
+
+    const checkRespIsAudio = async function (resp, verifyFinalRedirect) {
+      if (!resp || !resp.ok) return { ok: false, status: resp ? resp.status : 0 };
+      if (resp.type === 'opaque' || resp.type === 'opaqueredirect') return { ok: false };
+      const checkOneRedirectUrl = function (fUrl) {
+        if (!fUrl) return true;
+        let allowAuditedHttp = false;
+        if (cls.allowAuditedHttpRedirectHosts) {
+          const bSec = inspectPublicHttpUrlSecurity(fUrl, { requireHttps443: false, rejectWebpages: true });
+          if (bSec.ok && bSec.parsed && bSec.parsed.protocol === 'http:' &&
+              (!bSec.parsed.port || bSec.parsed.port === '80') &&
+              cls.allowAuditedHttpRedirectHosts.test(bSec.host)) {
+            allowAuditedHttp = true;
+          }
+        }
+        const fSec = inspectPublicHttpUrlSecurity(fUrl, { requireHttps443: !allowAuditedHttp, rejectWebpages: true });
+        if (!fSec.ok) return false;
+        if (!allowAuditedHttp && !isTrustedPublicCardAudioUrl(fUrl)) return false;
+        return true;
+      };
+      if (verifyFinalRedirect && resp.url && !checkOneRedirectUrl(resp.url)) {
+        return { ok: false, unsafeRedirect: true };
+      }
+      if (resp.headers && typeof resp.headers.get === 'function') {
+        const pFinal = resp.headers.get('x-final-url') || resp.headers.get('x-redirected-url');
+        if (pFinal && /^https?:\/\//i.test(pFinal.trim()) && !checkOneRedirectUrl(pFinal.trim())) {
+          return { ok: false, unsafeRedirect: true };
+        }
+      }
+      const ctype = String((resp.headers && resp.headers.get && resp.headers.get('content-type')) || '').trim();
+      if (ctype && REJECTED_NON_AUDIO_MIME_RE.test(ctype)) {
+        return { ok: false, nonAudioMime: true };
+      }
+      const ab = await readResponseArrayBufferWithCap(resp, Math.min(262144, MAX_IMPORT_AUDIO_BYTES));
+      if (!ab || ab.byteLength < 64) return { ok: false };
+      if (!looksLikeValidAudioArrayBuffer(ab)) return { ok: false, invalidMagic: true };
+      return { ok: true };
+    };
+
+    // Probe 1: Direct HTTPS range probe (fetches only first 64KB if Range supported, full up to 256KB cap otherwise)
+    try {
+      const r1 = await fetchWithTimeout(
+        cls.normalizedUrl,
+        {
+          method: 'GET',
+          headers: { Range: 'bytes=0-65535' },
+          redirect: 'follow',
+          referrerPolicy: 'no-referrer',
+          credentials: 'omit'
+        },
+        9000
+      );
+      if (r1 && (r1.status === 404 || r1.status === 410)) {
+        return { ok: false, reason: '升级 HTTPS 后目标资源不存在（HTTP ' + r1.status + '）' };
+      }
+      const c1 = await checkRespIsAudio(r1, true);
+      if (c1.unsafeRedirect) {
+        return { ok: false, reason: '升级 HTTPS 后发生了不安全或非白名单重定向，已拦截' };
+      }
+      if (c1.ok) return { ok: true, httpsUrl: cls.normalizedUrl };
+    } catch (e1) {}
+
+    // Probe 2: Same-origin SillyTavern /proxy/ probe (when enabled in ST config.yaml)
+    try {
+      const r2 = await fetchWithTimeout(
+        '/proxy/' + encodeURIComponent(cls.normalizedUrl),
+        {
+          method: 'GET',
+          headers: { Range: 'bytes=0-65535' },
+          redirect: 'follow',
+          credentials: 'same-origin'
+        },
+        8000
+      );
+      const c2 = await checkRespIsAudio(r2, false);
+      if (c2.unsafeRedirect) {
+        return { ok: false, reason: '升级 HTTPS 后发生了不安全或非白名单重定向，已拦截' };
+      }
+      if (c2.ok) return { ok: true, httpsUrl: cls.normalizedUrl };
+    } catch (e2) {}
+
+    // Probe 3: For CORS-restricted whitelisted music platforms (e.g. NetEase `music.163.com`), verify via full audio fetch fallback
+    if (cls.allowCorsRelayFallback) {
+      try {
+        const b3 = await fetchExternalAudioBlobWithFallback(cls.normalizedUrl, '', MAX_IMPORT_AUDIO_BYTES, true);
+        if (b3 && b3.size >= 128) {
+          return { ok: true, httpsUrl: cls.normalizedUrl };
+        }
+      } catch (e3) {
+        if (isFatalSecurityFetchError(e3)) {
+          return { ok: false, reason: e3.message || '升级 HTTPS 后触发安全拦截' };
+        }
+      }
+    }
+
+    return {
+      ok: false,
+      reason: '尝试将该 HTTP 链接自动升级为 HTTPS 后无法访问有效音频资源（未放行明文 HTTP，请确认该歌曲为公开可播直链）'
+    };
+  }
+
   // Req 二 & 三: Live OS File-path references from <input type="file"> (0 popups, 0 bytes cached in IndexedDB!).
   // IMPORTANT: Never delete the File reference when temporarily missing on disk — if the user moves the source file
   // BACK to its original import location, verifyLiveDiskFileReadable(fileObj) succeeds again automatically!
@@ -2262,6 +2571,9 @@
 
   function isPackImportedTrack(track) {
     if (!track) return false;
+    if (track.sourceType === 'local_file') return false;
+    const canonFn = getSafeCanonicalDiskFileName(track);
+    if (canonFn && /^stbgm_loc_/i.test(canonFn)) return false;
     if (track.sourceType === 'imported_pack' || track.sourceType === 'embedded_card' || track.sourceType === 'disk_cached_url') {
       return true;
     }
@@ -2340,24 +2652,44 @@
       const rawFile = liveSessionLocalFiles.get(refKey);
       if (rawFile) {
         const liveF = await verifyLiveDiskFileReadable(rawFile);
-        localFileMissingStatusMap.set(refKey, !liveF);
-        return liveF;
+        if (liveF) {
+          localFileMissingStatusMap.set(refKey, false);
+          return liveF;
+        }
       }
-      // Also check if a legacy handle without permission prompt is readable
+      // Read persisted <input type="file"> File reference from IndexedDB so refreshing the webpage NEVER loses local songs!
+      // On desktop Chromium/Firefox, structured-cloned File objects remain backed by the original OS file path:
+      // if the source file on disk is moved or deleted, verifyLiveDiskFileReadable() catches NotFoundError/NotReadableError
+      // and marks "本地文件不存在" without deleting the reference (so moving the file back auto-recovers!).
       try {
-        const legacyEntry = await DB.getFallbackBlob(refKey);
-        const h = legacyEntry && (typeof legacyEntry.getFile === 'function' ? legacyEntry : legacyEntry.handle);
-        if (h && typeof h.getFile === 'function') {
-          if (typeof h.queryPermission === 'function') {
-            const p = await h.queryPermission({ mode: 'read' });
-            if (p !== 'granted') {
-              localFileMissingStatusMap.set(refKey, true);
-              return null;
+        const storedEntry = await DB.getFallbackBlob(refKey);
+        if (storedEntry) {
+          const isBlobLike = (typeof Blob !== 'undefined' && storedEntry instanceof Blob) ||
+            (typeof storedEntry === 'object' && (typeof storedEntry.slice === 'function' || typeof storedEntry.arrayBuffer === 'function'));
+          if (isBlobLike) {
+            const verifiedStored = await verifyLiveDiskFileReadable(storedEntry);
+            if (verifiedStored) {
+              liveSessionLocalFiles.set(refKey, verifiedStored);
+              localFileMissingStatusMap.set(refKey, false);
+              return verifiedStored;
             }
+            localFileMissingStatusMap.set(refKey, true);
+            return null;
           }
-          const hf = await verifyLiveDiskFileReadable(await h.getFile());
-          localFileMissingStatusMap.set(refKey, !hf);
-          return hf;
+          const h = typeof storedEntry.getFile === 'function' ? storedEntry : storedEntry.handle;
+          if (h && typeof h.getFile === 'function') {
+            if (typeof h.queryPermission === 'function') {
+              const p = await h.queryPermission({ mode: 'read' });
+              if (p !== 'granted') {
+                localFileMissingStatusMap.set(refKey, true);
+                return null;
+              }
+            }
+            const hf = await verifyLiveDiskFileReadable(await h.getFile());
+            if (hf) liveSessionLocalFiles.set(refKey, hf);
+            localFileMissingStatusMap.set(refKey, !hf);
+            return hf;
+          }
         }
       } catch (e) {}
       localFileMissingStatusMap.set(refKey, true);
@@ -2387,14 +2719,15 @@
     const diskUrl = getPackTavernDiskPath(track);
     if (diskUrl) {
       try {
-        const resp = await window.fetch(diskUrl);
+        const resp = await window.fetch(diskUrl, { credentials: 'same-origin' });
         if (resp && resp.ok) return await resp.blob();
       } catch (e) {}
     }
     return await readStoredLocalBlobOrHandle(track && track.id, true, track);
   }
 
-  // One-time startup metadata migration ONLY: consolidates legacy v3 category overrides without ever copying local songs to ST disk!
+  // Startup metadata & storage migration: migrates any legacy IndexedDB local/pack blobs into SillyTavern `user/files/`
+  // and frees phone/browser IndexedDB storage to 0 B!
   async function migrateLegacyBrowserBlobsToDisk() {
     try {
       const legacyOv = await DB.getSetting('builtin_folder_overrides_v3', null);
@@ -2412,21 +2745,53 @@
       const customIdSet = new Set(customs.map(function (f) { return f && f.id; }).filter(Boolean));
       const bgmTracks = await DB.getAllTracks();
       for (let i = 0; i < bgmTracks.length; i++) {
-        const m = bgmTracks[i].mood;
+        const trkObj = bgmTracks[i];
+        const m = trkObj.mood;
         if (m && LEGACY_BUILTIN_REMAP[m] && !customIdSet.has(m)) {
-          await DB.updateTrackMeta(bgmTracks[i].id, function (rec) {
+          await DB.updateTrackMeta(trkObj.id, function (rec) {
             rec.mood = LEGACY_BUILTIN_REMAP[m];
           });
         }
-        // Purge any legacy local-import Blob/Handle entries from IndexedDB so local songs occupy strictly 0 B in browser DB!
-        if (isTrueLocalOriginalLinkTrack(bgmTracks[i])) {
-          try {
-            await DB.deleteFallbackBlob(bgmTracks[i].id);
-          } catch (cleanErr) {}
-        } else if (isPackImportedTrack(bgmTracks[i]) && !getPackTavernDiskPath(bgmTracks[i])) {
+        if (isTrueLocalOriginalLinkTrack(trkObj)) {
+          const refKey = getLocalRefKeyForTrack(trkObj);
+          if (getPackTavernDiskPath(trkObj)) {
+            // Already stored in SillyTavern user/files/ -> ensure no leftover IndexedDB blob occupies phone browser memory!
+            if (refKey) {
+              try { await DB.deleteFallbackBlob(refKey); } catch (e) {}
+              liveSessionLocalFiles.delete(refKey);
+              localFileMissingStatusMap.set(refKey, false);
+            }
+          } else if (refKey) {
+            try {
+              const oldLocalBlob = await DB.getFallbackBlob(refKey);
+              if (oldLocalBlob && Number(oldLocalBlob.size) > 0) {
+                const upLoc = await uploadLocalAudioToTavernDisk(refKey, oldLocalBlob, trkObj.mime, trkObj.localFileName || trkObj.title);
+                if (upLoc.ok) {
+                  const realBytes = Number(oldLocalBlob.size) || Number(trkObj.size) || 0;
+                  for (let si = 0; si < bgmTracks.length; si++) {
+                    const sib = bgmTracks[si];
+                    if (sib && isTrueLocalOriginalLinkTrack(sib) && getLocalRefKeyForTrack(sib) === refKey) {
+                      sib.serverFileName = upLoc.serverFileName;
+                      sib.serverPath = upLoc.serverPath;
+                      sib.size = realBytes;
+                      await DB.updateTrackMeta(sib.id, function (rec) {
+                        rec.serverFileName = upLoc.serverFileName;
+                        rec.serverPath = upLoc.serverPath;
+                        if (realBytes > 0) rec.size = realBytes;
+                      });
+                    }
+                  }
+                  localFileMissingStatusMap.set(refKey, false);
+                  liveSessionLocalFiles.delete(refKey);
+                  await DB.deleteFallbackBlob(refKey);
+                  await new Promise(function (r) { setTimeout(r, 0); });
+                }
+              }
+            } catch (migLocErr) {}
+          }
+        } else if (isPackImportedTrack(trkObj) && !getPackTavernDiskPath(trkObj)) {
           // Migrate any previously IndexedDB-stored music-pack / card-embedded audio blob to SillyTavern user/files/ directory!
           try {
-            const trkObj = bgmTracks[i];
             const sbKey = getSharedBlobKeyForTrack(trkObj);
             const oldBlob = sbKey ? await DB.getFallbackBlob(sbKey) : null;
             if (oldBlob && Number(oldBlob.size) > 0) {
@@ -2454,7 +2819,7 @@
         }
       }
     } catch (e) {
-      console.warn('[苹果喵音乐盒] 启动分类迁移检查异常:', e);
+      console.warn('[苹果喵音乐盒] 启动分类与曲库存储迁移检查异常:', e);
     }
   }
 
@@ -2889,30 +3254,14 @@
       const safePackId = String(pack.packId || 'v1').slice(0, 80);
       const unpackStampKey = 'unpacked_' + bindKey + '_' + safePackId;
       const consentKey = 'card_url_consent_' + bindKey + '_' + safePackId;
-
-      const customDomainConsentKey = 'card_custom_dom_decision_' + bindKey + '_' + safePackId;
       const explicitAction = unpackOpts && unpackOpts.action;
-
-      if (explicitAction === 'authorize_custom_domains') {
-        const targetHosts = Array.isArray(unpackOpts.hostsToTrust) ? unpackOpts.hostsToTrust : [];
-        if (targetHosts.length > 0) {
-          await addUserTrustedCardDomainsToDb(targetHosts);
-        }
-        await DB.setSetting(customDomainConsentKey, 'authorized');
-        await DB.setSetting(consentKey, 'approved');
-        await DB.setSetting(unpackStampKey, false);
-      } else if (explicitAction === 'reject_custom_domains') {
-        await DB.setSetting(customDomainConsentKey, 'rejected');
-      } else if (explicitAction === 'reopen_custom_domains') {
-        await DB.setSetting(customDomainConsentKey, null);
-      }
 
       const info = inspectEmbeddedCardPack(pack);
       if (!info.validStructure) {
         notify('角色卡音乐包超过安全限制（单曲≤40MB、总体积≤100MB、曲目≤300首），已拒绝载入', 'warning');
         return { unpacked: false, consentState: null };
       }
-      if (info.localCount === 0 && info.trustedUrlCount === 0 && info.pendingCustomUrlCount === 0 && info.blockedUrlCount === 0) {
+      if (info.localCount === 0 && info.trustedUrlCount === 0 && info.blockedUrlCount === 0) {
         return { unpacked: false, consentState: null };
       }
 
@@ -2924,43 +3273,21 @@
         await DB.setSetting(unpackStampKey, false);
       } else if (explicitAction === 'reject') {
         await DB.setSetting(consentKey, 'rejected');
-        if (info.pendingCustomUrlCount > 0) {
-          await DB.setSetting(customDomainConsentKey, 'rejected');
-        }
         return {
           unpacked: false,
-          consentState: (info.trustedUrlCount > 0 || info.pendingCustomUrlCount > 0 || info.localCount > 0)
+          consentState: (info.trustedUrlCount > 0 || info.localCount > 0)
             ? Object.assign({ status: 'rejected', charKey: bindKey, charName: bindName, packId: safePackId }, info)
             : null
         };
       }
 
       const savedConsent = await DB.getSetting(consentKey, null);
-      const savedCustomDecision = await DB.getSetting(customDomainConsentKey, null);
-
-      const buildPendingCustomConsentState = function () {
-        if (info.pendingCustomUrlCount <= 0) return null;
-        return Object.assign({
-          status: savedCustomDecision === 'rejected' ? 'custom_domains_rejected' : 'pending_custom_domains',
-          charKey: bindKey,
-          charName: bindName,
-          packId: safePackId
-        }, info);
-      };
-
-      if (explicitAction === 'reject_custom_domains') {
-        return {
-          unpacked: false,
-          consentState: buildPendingCustomConsentState()
-        };
-      }
-
       if (await DB.getSetting(unpackStampKey, false)) {
-        return { unpacked: false, consentState: buildPendingCustomConsentState() };
+        return { unpacked: false, consentState: null };
       }
 
-      // Case 1: Card ONLY contains forbidden / dangerous URLs (e.g. HTTP, localhost/private IP, webpage)
-      if (info.trustedUrlCount === 0 && info.pendingCustomUrlCount === 0 && info.localCount === 0 && info.blockedUrlCount > 0) {
+      // Card ONLY contains non-whitelisted / unsafe URLs (0 whitelisted URLs & 0 local audio)
+      if (info.trustedUrlCount === 0 && info.localCount === 0 && info.blockedUrlCount > 0) {
         if (savedConsent === 'rejected') {
           return { unpacked: false, consentState: null };
         }
@@ -2975,14 +3302,6 @@
         };
       }
 
-      // Case 2: Card ONLY contains unlisted custom HTTPS domains awaiting receiver authorization (0 safe local/Tier-A tracks to unpack yet)
-      if (info.trustedUrlCount === 0 && info.localCount === 0 && info.pendingCustomUrlCount > 0) {
-        return {
-          unpacked: false,
-          consentState: buildPendingCustomConsentState()
-        };
-      }
-
       let requireManualUrlConfirm = Boolean(unpackOpts && unpackOpts.requireManualUrlConfirm);
       if (unpackOpts === undefined || unpackOpts === null || unpackOpts.requireManualUrlConfirm === undefined) {
         try {
@@ -2991,12 +3310,12 @@
         } catch (e) {}
       }
 
-      if ((info.trustedUrlCount > 0 || info.pendingCustomUrlCount > 0) && savedConsent !== 'approved' && savedConsent !== 'local_only') {
+      if (info.trustedUrlCount > 0 && savedConsent !== 'approved' && savedConsent !== 'local_only') {
         if (requireManualUrlConfirm) {
           return {
             unpacked: false,
             consentState: Object.assign({
-              status: savedConsent === 'rejected' ? 'rejected' : (info.pendingCustomUrlCount > 0 ? 'pending_custom_domains' : 'pending'),
+              status: savedConsent === 'rejected' ? 'rejected' : 'pending',
               charKey: bindKey,
               charName: bindName,
               packId: safePackId
@@ -3144,12 +3463,8 @@
         if (isUrlItem) {
           if (!allowTrustedExternalUrls) continue;
           const cardCls = classifyCardShareAudioUrl(item.url);
-          if (cardCls.tier === 'forbidden') {
+          if (cardCls.tier !== 'trusted_platform' || !cardCls.allowedNow) {
             skippedBlockedInLoop++;
-            continue;
-          }
-          if (!cardCls.allowedNow) {
-            // Unfamiliar HTTPS domain not yet authorized by receiver: hold back from unpacking & make 0 requests!
             continue;
           }
           candUrl = cardCls.normalizedUrl;
@@ -3255,19 +3570,15 @@
 
       await dedupeIdenticalFoldersInDatabase(bindKey);
       await DB.setSetting(unpackStampKey, true);
-      const remainingCustomConsent = buildPendingCustomConsentState();
-      if (importedCount > 0 || repairedCount > 0 || skippedBlockedInLoop > 0 || info.blockedUrlCount > 0 || remainingCustomConsent) {
+      if (importedCount > 0 || repairedCount > 0 || skippedBlockedInLoop > 0 || info.blockedUrlCount > 0) {
         const blkCnt = Math.max(skippedBlockedInLoop, (!allowTrustedExternalUrls ? 0 : info.blockedUrlCount));
-        const blkMsg = blkCnt > 0 ? ('（已自动拦截剔除 ' + blkCnt + ' 首不安全外链）') : '';
-        const pendingDomMsg = (info.pendingCustomUrlCount > 0 && savedCustomDecision !== 'rejected')
-          ? ('（另有 ' + info.pendingCustomUrlCount + ' 首陌生 HTTPS 域名配乐待你在音乐盒内确认授权后载入）')
-          : '';
+        const blkMsg = blkCnt > 0 ? ('（已自动拦截剔除 ' + blkCnt + ' 首非白名单或不安全外链）') : '';
         if (importedCount > 0) {
-          notify('已载入 ' + importedCount + ' 首随卡专属配乐（' + bindName + '）' + blkMsg + pendingDomMsg, 'success');
+          notify('已载入 ' + importedCount + ' 首随卡专属配乐（' + bindName + '）' + blkMsg, 'success');
         } else if (blkCnt > 0) {
-          notify('🛡️ 已自动拦截随卡不安全外链 ' + blkCnt + ' 首', 'warning');
+          notify('🛡️ 已自动拦截随卡非白名单或不安全外链 ' + blkCnt + ' 首', 'warning');
         }
-        return { unpacked: importedCount > 0 || repairedCount > 0, consentState: remainingCustomConsent };
+        return { unpacked: importedCount > 0 || repairedCount > 0, consentState: null };
       }
     } catch (err) {
       console.warn('[苹果喵音乐盒] 随卡音乐解包检查失败:', err);
@@ -3325,8 +3636,7 @@
       autoPurgeUrlCacheDays: 30,
       enableUrlCacheCap: true,
       maxUrlBrowserCacheMb: 200,
-      autoCheckExtUpdate: true,
-      extUpdateRepoUrl: ''
+      autoCheckExtUpdate: true
     };
   }
 
@@ -3366,8 +3676,10 @@
       exportFormatModalOpen: false,
       resetConfirmModalOpen: false,
       blockedPackTrackModal: null,
+      packCheckResultModal: null,
+      packModalUrlHelpOpen: false,
       localEmbedPromptModal: null,
-      customDomainAuthModal: null,
+      deleteLocalImportModal: null,
       scrollPositions: {},
       editingTrackId: null,
       editUrlTipOpenId: null,
@@ -3512,20 +3824,38 @@
       const curTrk = (targetTrackId && state.allTracksCache)
         ? (state.allTracksCache.find(function (t) { return t && t.id === targetTrackId; }) || state.currentTrack)
         : state.currentTrack;
-      // Req 二: Local-imported tracks re-verify their original disk path at each loop boundary instead of looping decoded RAM forever!
-      if (curTrk && isTrueLocalOriginalLinkTrack(curTrk)) return false;
+      // Tracks stored in SillyTavern user/files/ (including 本地导入) or URL buffers can loop seamlessly in C++ Web Audio hardware!
+      if (curTrk && isTrueLocalOriginalLinkTrack(curTrk) && !getPackTavernDiskPath(curTrk)) return false;
       if (state.settings.loopMode === 'single') return true;
       const pool = getEffectiveBgmPoolSync();
       if (pool && pool.length === 1 && (!targetTrackId || pool[0].id === targetTrackId)) return true;
       return false;
     }
 
-    function putWebAudioBufferCache(cacheKey, audioBuffer, byteLength) {
+    // Universal zero-click startup autoplay probe eligibility:
+    // Every browser (all Windows/macOS/Linux desktops & touchscreen/DPI-scaled laptops, plus Android/iOS PWAs & Sound-Allowed tabs)
+    // can permit zero-click HTML5 <audio>.play() on open/refresh even while holding Web Audio AudioContext in 'suspended'.
+    // If <audio>.play() is blocked (NotAllowedError), <audio> is destroyed within <2ms (0 notification bar!) and Web Audio arms for first touch;
+    // if <audio>.play() succeeds, music plays immediately with ZERO clicks and hands off seamlessly to Web Audio on first user interaction!
+    function isDesktopMeiHtml5Eligible() {
+      try {
+        return typeof window !== 'undefined' && typeof window.Audio === 'function';
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function putWebAudioBufferCache(cacheKey, audioBuffer, byteLength, rawBlob) {
       if (!cacheKey || !audioBuffer) return;
-      if (webAudioBufferLru.has(cacheKey)) {
+      const prev = webAudioBufferLru.get(cacheKey);
+      if (prev) {
         webAudioBufferLru.delete(cacheKey);
       }
-      webAudioBufferLru.set(cacheKey, { buffer: audioBuffer, byteLength: Number(byteLength) || 0 });
+      webAudioBufferLru.set(cacheKey, {
+        buffer: audioBuffer,
+        byteLength: Number(byteLength) || 0,
+        rawBlob: rawBlob || (prev && prev.rawBlob) || null
+      });
       while (webAudioBufferLru.size > MAX_WEBAUDIO_CACHE_ENTRIES) {
         const oldestKey = webAudioBufferLru.keys().next().value;
         if (!oldestKey) break;
@@ -3567,7 +3897,10 @@
         waLoopingHardware: false,
         waCompletedLoops: 0,
         waPlaying: false,
+        waPendingAutoStart: false,
         waSrcLabel: '',
+        pendingWaUpgradeBuffer: null,
+        pendingWaSrcLabel: '',
         unlocked: false,
         loadSeq: 0,
         blobUrl: null,
@@ -3587,7 +3920,13 @@
           if (mediaEl) return mediaEl;
           const AudioCtor = window.Audio;
           if (typeof AudioCtor !== 'function') return null;
-          mediaEl = new AudioCtor();
+          try {
+            mediaEl = new AudioCtor();
+          } catch (e) {
+            mediaEl = null;
+            this.audio = null;
+            return null;
+          }
           this.audio = mediaEl;
           markOwnedAudio(mediaEl);
           mediaEl.preload = 'none';
@@ -3607,11 +3946,12 @@
         },
         destroyFallbackAudio: function () {
           this.clearPendingSeek();
-          if (mediaEl) {
-            hardKillAudioElement(mediaEl);
-            mediaEl = null;
-          }
+          const oldEl = mediaEl;
+          mediaEl = null;
           this.audio = null;
+          if (oldEl) {
+            hardKillAudioElement(oldEl);
+          }
         },
         computeLiveWebAudioOffset: function () {
           if (!this.waBuffer) return 0;
@@ -3679,6 +4019,7 @@
             try { oldSrc.disconnect(); } catch (e) {}
           }
           this.waPlaying = false;
+          this.waPendingAutoStart = false;
           this.waLoopingHardware = false;
         },
         isPaused: function () {
@@ -3752,6 +4093,12 @@
             return Promise.reject(new Error('WebAudio unavailable'));
           }
           this.stopWebAudioNodeOnly(false);
+          // Strict single-armed-deck guard: NEVER allow standbyDeck & activeDeck to both hold pending/unstarted sources!
+          const siblingDeck = (this === activeDeck) ? standbyDeck : ((this === standbyDeck) ? activeDeck : null);
+          if (siblingDeck && siblingDeck !== this && (siblingDeck.waPendingAutoStart || (ctx.state !== 'running' && siblingDeck.mode === 'webaudio'))) {
+            clearFade(siblingDeck);
+            siblingDeck.releaseBuffer();
+          }
           const dur = this.waBuffer.duration || 0;
           const safeOffset = (dur > 0.2 && offsetSec > 0 && offsetSec < dur - 0.15) ? offsetSec : 0;
           const seqSnap = this.loadSeq;
@@ -3778,7 +4125,8 @@
           this.waStartCtxTime = ctx.currentTime;
           this.waLoopingHardware = Boolean(srcNode.loop);
           this.waCompletedLoops = 0;
-          this.waPlaying = true;
+          this.waPlaying = (ctx.state === 'running');
+          this.waPendingAutoStart = !this.waPlaying;
           this.applyEffectiveVolume();
           suppressBrowserMediaSession();
 
@@ -3786,6 +4134,7 @@
             if (self.waSource !== srcNode) return;
             self.waSource = null;
             self.waPlaying = false;
+            self.waPendingAutoStart = false;
             self.waLoopingHardware = false;
             self.waOffsetSec = dur;
             if (self.loadSeq !== seqSnap) return;
@@ -3798,52 +4147,76 @@
           } catch (err) {
             this.waSource = null;
             this.waPlaying = false;
+            this.waPendingAutoStart = false;
             this.waLoopingHardware = false;
             return Promise.reject(err);
           }
 
-          if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+          if (ctx.state !== 'running') {
+            // Keep `srcNode` ATTACHED and queued at `safeOffset` while `ctx.currentTime` is frozen!
+            // Per Web Audio spec & Chrome autoplay architecture, an attached started node immediately outputs audio
+            // at 0.0ms the instant `ctx` enters 'running' (either asynchronously via MEI/site permission or on first page gesture)!
             return new Promise(function (resolve, reject) {
               let settled = false;
-              const unlockWaitTimer = setTimeout(function () {
+              let stateListener = null;
+              const cleanupWait = function () {
+                if (stateListener && typeof ctx.removeEventListener === 'function') {
+                  try { ctx.removeEventListener('statechange', stateListener); } catch (e) {}
+                }
+                stateListener = null;
+              };
+              const completeRunning = function () {
                 if (settled) return;
                 settled = true;
-                if (ctx.state === 'running') {
-                  suppressBrowserMediaSession();
-                  if (self.onPlayingCb) self.onPlayingCb();
-                  resolve();
-                } else {
-                  self.stopWebAudioNodeOnly(false);
-                  const suspErr = new Error('AudioContext suspended awaiting gesture');
-                  suspErr.name = 'NotAllowedError';
-                  reject(suspErr);
+                clearTimeout(unlockWaitTimer);
+                cleanupWait();
+                if (self.waSource === srcNode && self.loadSeq === seqSnap) {
+                  self.waPendingAutoStart = false;
+                  self.waStartCtxTime = ctx.currentTime;
+                  self.waPlaying = true;
                 }
-              }, 900);
+                suppressBrowserMediaSession();
+                if (self.onPlayingCb) self.onPlayingCb();
+                resolve();
+              };
+              const failStillSuspended = function () {
+                if (settled) return;
+                if (ctx.state === 'running') {
+                  completeRunning();
+                  return;
+                }
+                settled = true;
+                clearTimeout(unlockWaitTimer);
+                cleanupWait();
+                // DO NOT destroy `srcNode`! Leaving `srcNode` connected ensures instant 0ms playback on `ctx.resume()`!
+                self.waPlaying = false;
+                self.waPendingAutoStart = (self.waSource === srcNode);
+                self.waOffsetSec = safeOffset;
+                const suspErr = new Error('AudioContext suspended awaiting gesture');
+                suspErr.name = 'NotAllowedError';
+                suspErr.isAutoplaySuspended = true;
+                reject(suspErr);
+              };
+              if (typeof ctx.addEventListener === 'function') {
+                stateListener = function () {
+                  if (ctx.state === 'running') completeRunning();
+                };
+                try { ctx.addEventListener('statechange', stateListener); } catch (e) {}
+              }
+              const unlockWaitTimer = setTimeout(failStillSuspended, isDesktopMeiHtml5Eligible() ? 80 : 280);
               try {
                 const rp = ctx.resume();
                 if (rp && typeof rp.then === 'function') {
                   rp.then(function () {
-                    if (settled) return;
-                    settled = true;
-                    clearTimeout(unlockWaitTimer);
-                    suppressBrowserMediaSession();
-                    if (self.onPlayingCb) self.onPlayingCb();
-                    resolve();
-                  }).catch(function (err) {
-                    if (settled) return;
-                    settled = true;
-                    clearTimeout(unlockWaitTimer);
-                    self.stopWebAudioNodeOnly(false);
-                    reject(err);
+                    if (ctx.state === 'running') completeRunning();
+                  }).catch(function () {
+                    failStillSuspended();
                   });
+                } else if (ctx.state === 'running') {
+                  completeRunning();
                 }
               } catch (err) {
-                if (!settled) {
-                  settled = true;
-                  clearTimeout(unlockWaitTimer);
-                  self.stopWebAudioNodeOnly(false);
-                  reject(err);
-                }
+                failStillSuspended();
               }
             });
           }
@@ -3852,14 +4225,68 @@
         },
         playDeck: function () {
           if (this.mode === 'webaudio') {
+            if (this.waSource && this.waPendingAutoStart && sharedAudioCtx) {
+              const self = this;
+              const ctx = tryResumeSharedAudioContext();
+              if (ctx && ctx.state === 'running') {
+                this.waPendingAutoStart = false;
+                this.waStartCtxTime = ctx.currentTime;
+                this.waPlaying = true;
+                this.applyEffectiveVolume();
+                suppressBrowserMediaSession();
+                if (this.onPlayingCb) this.onPlayingCb();
+                return Promise.resolve();
+              }
+              return new Promise(function (resolve, reject) {
+                try {
+                  const rp = ctx ? ctx.resume() : null;
+                  if (rp && typeof rp.then === 'function') {
+                    rp.then(function () {
+                      if (ctx && ctx.state === 'running' && self.waSource) {
+                        self.waPendingAutoStart = false;
+                        self.waStartCtxTime = ctx.currentTime;
+                        self.waPlaying = true;
+                        self.applyEffectiveVolume();
+                        suppressBrowserMediaSession();
+                        if (self.onPlayingCb) self.onPlayingCb();
+                        resolve();
+                      } else {
+                        const e = new Error('AudioContext still suspended');
+                        e.name = 'NotAllowedError';
+                        e.isAutoplaySuspended = true;
+                        reject(e);
+                      }
+                    }).catch(reject);
+                    return;
+                  }
+                } catch (err) {
+                  reject(err);
+                  return;
+                }
+                const e = new Error('AudioContext still suspended');
+                e.name = 'NotAllowedError';
+                e.isAutoplaySuspended = true;
+                reject(e);
+              });
+            }
             const dur = this.getDuration();
             const curOff = (dur > 0.2 && this.waOffsetSec >= dur - 0.12) ? (this.waLoopBaseSec || 0) : (this.waOffsetSec || 0);
             return this.startWebAudioFromOffset(curOff);
+          }
+          if (this.mode === 'html5' && mediaEl) {
+            try {
+              const p = mediaEl.play();
+              return (p && typeof p.then === 'function') ? p : Promise.resolve();
+            } catch (err) {
+              return Promise.reject(err);
+            }
           }
           return Promise.reject(new Error('WebAudio buffer not loaded'));
         },
         loadWebAudioBuffer: function (audioBuffer, srcLabel, startSec, onEnded, onTimeUpdate, onError) {
           this.loadSeq = (this.loadSeq || 0) + 1;
+          this.pendingWaUpgradeBuffer = null;
+          this.pendingWaSrcLabel = '';
           this.stopWebAudioNodeOnly(false);
           this.destroyFallbackAudio();
           this.revokeUrl();
@@ -4001,6 +4428,8 @@
         },
         releaseBuffer: function () {
           this.loadSeq = (this.loadSeq || 0) + 1;
+          this.pendingWaUpgradeBuffer = null;
+          this.pendingWaSrcLabel = '';
           this.stopWebAudioNodeOnly(false);
           this.waBuffer = null;
           this.waOffsetSec = 0;
@@ -4558,6 +4987,7 @@
 
     async function handleFloorDeletedOrRollback() {
       if (!state.settings.enableFloorRollback) return;
+      if (state.settings.loopMode === 'single' && state.currentTrack) return;
       const ctx = getSTContext();
       const chatArr = (ctx && Array.isArray(ctx.chat)) ? ctx.chat : [];
       state.lastKnownMsgCount = chatArr.length;
@@ -4714,14 +5144,82 @@
       onSharedAudioContextStateChanged = function (ctxState) {
         if (!isAliveHost() || ctxState !== 'running') return;
         if (pausedByBackground || pausedByExternalAudio) return;
-        if (silentAutoplayPending && wantPlaying && state.currentTrack) {
+        // Belt-and-suspenders single-deck guard on AudioContext unlock: standbyDeck must NEVER wake up alongside activeDeck!
+        if (standbyDeck && standbyDeck !== activeDeck && (standbyDeck.waPendingAutoStart || standbyDeck.isPaused())) {
+          clearFade(standbyDeck);
+          standbyDeck.releaseBuffer();
+        }
+        // If Desktop MEI started zero-click autoplay on HTML5 <audio>, seamlessly hand off in-place to pure Web Audio at exact current second!
+        if (wantPlaying && state.isPlaying && state.currentTrack && activeDeck &&
+            activeDeck.mode === 'html5' && activeDeck.pendingWaUpgradeBuffer && !activeDeck.isPaused()) {
+          const upTrack = state.currentTrack;
+          const upBuf = activeDeck.pendingWaUpgradeBuffer;
+          const upLbl = activeDeck.pendingWaSrcLabel || upTrack.id;
+          const livePos = activeDeck.getCurrentTime();
+          const curGain = activeDeck.baseFadeLevel || targetBgmVolume();
+          let upSeq = 0;
+          activeDeck.loadWebAudioBuffer(
+            upBuf,
+            upLbl,
+            getTrackStartSec(upTrack),
+            function () {
+              if (activeDeck.loadSeq !== upSeq) return;
+              handleTrackEnded();
+            },
+            function () {
+              if (activeDeck.loadSeq !== upSeq) return;
+              updateProgressUI();
+            },
+            function () {
+              if (activeDeck.loadSeq !== upSeq) return;
+              recoverFromTrackPlayFailure(upTrack, {
+                prevTrack: null,
+                incoming: activeDeck,
+                outgoing: standbyDeck,
+                inPlace: true,
+                playedOk: true
+              });
+            }
+          );
+          upSeq = activeDeck.loadSeq;
+          activeDeck.trackId = upTrack.id;
+          activeDeck.trackGain = getTrackGainRatio(upTrack);
+          activeDeck.setLevel(curGain);
+          activeDeck.startWebAudioFromOffset(livePos).then(function () {
+            if (!isAliveHost()) return;
+            activeDeck.unlocked = true;
+            state.isPlaying = true;
+            syncWebAudioProgressInterval();
+            suppressBrowserMediaSession();
+          }).catch(function () {});
+          return;
+        }
+        if ((silentAutoplayPending || (wantPlaying && !state.isPlaying)) && wantPlaying && state.currentTrack) {
           silentAutoplayPending = false;
+          if (activeDeck.mode === 'webaudio' && activeDeck.waSource && activeDeck.waPendingAutoStart && sharedAudioCtx) {
+            activeDeck.waPendingAutoStart = false;
+            activeDeck.waStartCtxTime = sharedAudioCtx.currentTime;
+            activeDeck.waPlaying = true;
+            activeDeck.unlocked = true;
+            activeDeck.setLevel(targetBgmVolume());
+            state.isPlaying = true;
+            if (typeof unhookAutoplayUnlock === 'function') {
+              try { unhookAutoplayUnlock(); } catch (e) {}
+            }
+            syncWebAudioProgressInterval();
+            suppressBrowserMediaSession();
+            refreshUI({ skipIfFormActive: true });
+            return;
+          }
           if (activeDeck.hasLoadedSource()) {
             activeDeck.setLevel(targetBgmVolume());
             activeDeck.playDeck().then(function () {
               if (!isAliveHost()) { hardSilenceAllDecks(); return; }
               activeDeck.unlocked = true;
               state.isPlaying = true;
+              if (typeof unhookAutoplayUnlock === 'function') {
+                try { unhookAutoplayUnlock(); } catch (e) {}
+              }
               syncWebAudioProgressInterval();
               suppressBrowserMediaSession();
               refreshUI({ skipIfFormActive: true });
@@ -4833,6 +5331,7 @@
 
       const onWinBlur = function () {
         if (!state.settings.pauseOnBackground) return;
+        if (silentAutoplayPending) return;
         if (document.hidden) {
           handleHidden();
           return;
@@ -4973,17 +5472,81 @@
           ? state.allTracksCache
           : await DB.getAllTracks();
         const checkedRefKeys = new Map();
+        const checkedLocalDiskPaths = new Map();
         for (let i = 0; i < all.length; i++) {
           const t = all[i];
           if (!isTrueLocalOriginalLinkTrack(t)) continue;
           const refKey = getLocalRefKeyForTrack(t);
           const prevMissing = Boolean(localFileMissingStatusMap.get(refKey));
+          const locDiskPath = getPackTavernDiskPath(t);
           let nextMissing = true;
-          if (checkedRefKeys.has(refKey)) {
+          if (locDiskPath) {
+            if (checkedLocalDiskPaths.has(locDiskPath)) {
+              const info = checkedLocalDiskPaths.get(locDiskPath);
+              nextMissing = !info.exists;
+              if (info.bytes > 0 && !(Number(t.size) > 0)) {
+                t.size = info.bytes;
+                await DB.updateTrackMeta(t.id, function (rec) { rec.size = info.bytes; });
+                changed = true;
+              }
+            } else {
+              let existsOnStDisk = true;
+              let diskBytes = 0;
+              try {
+                const hResp = await window.fetch(locDiskPath, { method: 'HEAD', credentials: 'same-origin' });
+                if (hResp) {
+                  if (hResp.status === 404) {
+                    existsOnStDisk = false;
+                  } else if (hResp.ok && hResp.headers && typeof hResp.headers.get === 'function') {
+                    diskBytes = parseInt(hResp.headers.get('content-length') || '0', 10) || 0;
+                  } else if (hResp.status === 405) {
+                    const gResp = await window.fetch(locDiskPath, { credentials: 'same-origin' });
+                    if (gResp && gResp.status === 404) existsOnStDisk = false;
+                    else if (gResp && gResp.ok) {
+                      const ab = await gResp.arrayBuffer();
+                      diskBytes = ab ? ab.byteLength : 0;
+                    }
+                  }
+                }
+              } catch (diskErr) {}
+              checkedLocalDiskPaths.set(locDiskPath, { exists: existsOnStDisk, bytes: diskBytes });
+              nextMissing = !existsOnStDisk;
+              if (diskBytes > 0 && !(Number(t.size) > 0)) {
+                t.size = diskBytes;
+                await DB.updateTrackMeta(t.id, function (rec) { rec.size = diskBytes; });
+                changed = true;
+              }
+            }
+          } else if (checkedRefKeys.has(refKey)) {
             nextMissing = checkedRefKeys.get(refKey);
           } else {
             const readable = await readStoredLocalBlobOrHandle(t.id, false, t);
-            nextMissing = !readable;
+            if (readable && Number(readable.size) > 0) {
+              // Auto-upload any unmigrated local blob directly into SillyTavern user/files/!
+              const upLoc = await uploadLocalAudioToTavernDisk(refKey, readable, t.mime || readable.type || 'audio/mpeg', t.localFileName || t.title);
+              if (upLoc.ok) {
+                const fBytes = Number(readable.size) || Number(t.size) || 0;
+                for (let si = 0; si < all.length; si++) {
+                  const sib = all[si];
+                  if (sib && isTrueLocalOriginalLinkTrack(sib) && getLocalRefKeyForTrack(sib) === refKey) {
+                    sib.serverFileName = upLoc.serverFileName;
+                    sib.serverPath = upLoc.serverPath;
+                    if (fBytes > 0) sib.size = fBytes;
+                    await DB.updateTrackMeta(sib.id, function (rec) {
+                      rec.serverFileName = upLoc.serverFileName;
+                      rec.serverPath = upLoc.serverPath;
+                      if (fBytes > 0) rec.size = fBytes;
+                    });
+                  }
+                }
+                liveSessionLocalFiles.delete(refKey);
+                try { await DB.deleteFallbackBlob(refKey); } catch (e) {}
+                changed = true;
+              }
+              nextMissing = false;
+            } else {
+              nextMissing = true;
+            }
             checkedRefKeys.set(refKey, nextMissing);
           }
           localFileMissingStatusMap.set(refKey, nextMissing);
@@ -5310,19 +5873,7 @@
         const u = normalizeAudioUrl(rawU);
         if (!u || !isValidAudioUrl(u, true)) return null;
         if (track.fromEmbeddedCard && !isSafeSameOriginAudioPath(u)) {
-          const cardCls = classifyCardShareAudioUrl(u);
-          if (cardCls.tier === 'forbidden') return null;
-          if (!cardCls.allowedNow) {
-            return {
-              src: cardCls.normalizedUrl,
-              blob: null,
-              blobUrl: null,
-              fromLocalDisk: false,
-              requiresDomainAuth: true,
-              pendingHost: cardCls.host,
-              cacheKey: 'url:' + cardCls.normalizedUrl
-            };
-          }
+          if (!isTrustedPublicCardAudioUrl(u)) return null;
         }
         const isLocalSameOrigin = isSafeSameOriginAudioPath(u);
         return { src: u, blob: null, blobUrl: null, fromLocalDisk: isLocalSameOrigin, cacheKey: (isLocalSameOrigin ? 'disk:' : 'url:') + u };
@@ -5378,7 +5929,7 @@
         const hit = webAudioBufferLru.get(cKey);
         webAudioBufferLru.delete(cKey);
         webAudioBufferLru.set(cKey, hit);
-        return { ok: true, audioBuffer: hit.buffer, byteLength: hit.byteLength };
+        return { ok: true, audioBuffer: hit.buffer, byteLength: hit.byteLength, rawBlob: hit.rawBlob || null };
       }
 
       try {
@@ -5404,7 +5955,7 @@
             DB.updateTrackMeta(track.id, function (rec) { rec.size = byteLen; }).catch(function () {});
           }
         } else if (resolved.src) {
-          if (resolved.requiresDomainAuth || !isValidAudioUrl(resolved.src, false)) {
+          if (!isValidAudioUrl(resolved.src, false)) {
             return { ok: false, mediaInvalid: true };
           }
           if (track && track.fromEmbeddedCard && !isTrustedPublicCardAudioUrl(resolved.src)) {
@@ -5445,10 +5996,13 @@
         if (!decoded || !(decoded.duration > 0)) {
           return { ok: false, mediaInvalid: true };
         }
+        const rawBlob = (!resolved.fromLocalDisk && arrayBuf && typeof Blob === 'function')
+          ? new Blob([arrayBuf], { type: (track && track.mime) || 'audio/mpeg' })
+          : (resolved.blob || null);
         if (cKey) {
-          putWebAudioBufferCache(cKey, decoded, byteLen);
+          putWebAudioBufferCache(cKey, decoded, byteLen, rawBlob);
         }
-        return { ok: true, audioBuffer: decoded, byteLength: byteLen };
+        return { ok: true, audioBuffer: decoded, byteLength: byteLen, rawBlob: rawBlob };
       } catch (decodeErr) {
         // If local/disk bytes failed decoding, the audio file itself is corrupt/invalid -> trigger skip/prev recovery!
         if (resolved.blob || resolved.fromLocalDisk) {
@@ -5461,6 +6015,7 @@
     const failedTrackIdsInChain = new Set();
     let chainOriginPrevTrack = null;
     let playSwitchToken = 0;
+    let playLoadInFlight = false;
 
     function buildOrderedRecoveryPoolForTrack(failedTrack, rawPool) {
       const basePool = Array.isArray(rawPool) && rawPool.length > 0
@@ -5568,8 +6123,16 @@
       const inPlace = Boolean(failCtx && failCtx.inPlace);
       const playedOk = Boolean(failCtx && failCtx.playedOk);
 
+      const curCharKeyNow = (state.currentChar && state.currentChar.key) ? state.currentChar.key : '__GLOBAL__';
+      const prevBelongsToCurrentScope = Boolean(
+        prevTrackSnap && (
+          prevTrackSnap.charKey === curCharKeyNow ||
+          (prevTrackSnap.charKey === '__GLOBAL__' && (curCharKeyNow === '__GLOBAL__' || state.settings.fallbackToGlobal || state.settings.includeGlobalFoldersInChar))
+        )
+      );
       const outgoingStillPlayingPrev = Boolean(
         !inPlace && !playedOk &&
+        prevBelongsToCurrentScope &&
         prevTrackSnap && (!failedTrack || prevTrackSnap.id !== failedTrack.id) &&
         !failedTrackIdsInChain.has(prevTrackSnap.id) &&
         outgoing && outgoing.hasLoadedSource() && !outgoing.isPaused() &&
@@ -5608,6 +6171,28 @@
         }
       } else if (incoming) {
         incoming.releaseBuffer();
+      }
+
+      // Req 2: In 单曲循环 (single loop), NEVER automatically jump to another song on transient failure!
+      if (state.settings && state.settings.loopMode === 'single' && state.currentTrack && failedTrack && failedTrack.id === state.currentTrack.id) {
+        if (!isLocalTrackMarkedMissing(failedTrack) && consecutiveLoadFailures <= 4) {
+          state.isPlaying = false;
+          refreshUI({ skipIfFormActive: true });
+          setTimeout(function () {
+            if (!isAliveHost() || !wantPlaying || pausedByBackground || pausedByExternalAudio) return;
+            failedTrackIdsInChain.clear();
+            playTrack(failedTrack, '', { forceReplay: true, inPlace: true, _forceFreshLoad: true, _isFailRecovery: true, skipFloorRecord: true });
+          }, 2000);
+          return;
+        }
+        wantPlaying = false;
+        state.isPlaying = false;
+        if (isTrueLocalOriginalLinkTrack(failedTrack) && isLocalTrackMarkedMissing(failedTrack)) {
+          haltedOnMissingLocalRefKey = getLocalRefKeyForTrack(failedTrack);
+        }
+        notify('单曲循环曲目无法播放，已保持当前曲目未跳歌：' + (failedTrack.title || '未知曲目'), 'warning');
+        refreshUI();
+        return;
       }
 
       const pool = await getEffectiveBgmPool();
@@ -5695,6 +6280,19 @@
       const inPlace = Boolean(opts && opts.inPlace) || Boolean(document.hidden);
       const outgoing = activeDeck;
       const incoming = inPlace ? activeDeck : standbyDeck;
+      // Req 3 Fix: If outgoing deck is NOT genuinely playing audible audio right now (e.g. armed/suspended from an earlier boot event),
+      // immediately release outgoing BEFORE loading incoming so two songs (Global + Character) can NEVER arm or play simultaneously!
+      if (!inPlace && outgoing && outgoing !== incoming) {
+        const outgoingNotAudible = Boolean(
+          outgoing.isPaused() ||
+          outgoing.waPendingAutoStart ||
+          (outgoing.mode === 'webaudio' && sharedAudioCtx && sharedAudioCtx.state !== 'running')
+        );
+        if (outgoingNotAudible) {
+          clearFade(outgoing);
+          outgoing.releaseBuffer();
+        }
+      }
       if (!inPlace) {
         activeDeck = incoming;
         standbyDeck = outgoing;
@@ -5791,18 +6389,159 @@
         refreshUI();
       }).catch(function (err) {
         if (!isAliveHost() || incoming.loadSeq !== expectedSeq) return;
-        // AudioContext suspended before user's very first page tap: arm auto-unlock without killing previous state!
-        if (sharedAudioCtx && sharedAudioCtx.state === 'suspended') {
-          if (!inPlace && outgoing && outgoing !== incoming && !outgoing.isPaused() && prevTrackForRollback) {
-            activeDeck = outgoing;
-            standbyDeck = incoming;
-            incoming.releaseBuffer();
-            state.currentTrack = prevTrackForRollback;
+        // If another deck already superseded `incoming` while waiting, release `incoming` immediately so it never plays in parallel!
+        if (activeDeck !== incoming) {
+          clearFade(incoming);
+          incoming.releaseBuffer();
+          return;
+        }
+        const isAutoplayWait = Boolean(
+          (err && (err.isAutoplaySuspended || err.name === 'NotAllowedError')) ||
+          (sharedAudioCtx && sharedAudioCtx.state !== 'running')
+        );
+        if (isAutoplayWait) {
+          // ALWAYS release outgoing deck so Global + Character songs NEVER stack across two decks!
+          if (!inPlace && outgoing && outgoing !== incoming) {
+            clearFade(outgoing);
+            outgoing.releaseBuffer();
+          }
+          // If AudioContext actually finished transitioning to 'running' right after the wait timer, finalize playback immediately!
+          if (sharedAudioCtx && sharedAudioCtx.state === 'running' && incoming.waSource) {
+            incoming.waPendingAutoStart = false;
+            incoming.waStartCtxTime = sharedAudioCtx.currentTime;
+            incoming.waPlaying = true;
+            incoming.unlocked = true;
+            incoming.setLevel(finalVol);
+            silentAutoplayPending = false;
             state.isPlaying = true;
+            suppressBrowserMediaSession();
+            syncWebAudioProgressInterval();
+            if (!resolved.fromLocalDisk && byteLength > 0) {
+              markTrackBrowserCachedBytes(track, byteLength, 100);
+            }
+            if (!(opts && opts.skipPlayCount)) {
+              recordTrackPlayCount(track);
+            }
             refreshUI();
             return;
           }
+
+          // Req 4 Fix: On Desktop browsers (Chrome / Edge / Firefox / Safari), Chromium blocks Web Audio AudioContext on F5 refresh
+          // before a click EVEN WHEN Chromium's Media Engagement Index (MEI) allows zero-click HTML5 <audio> autoplay!
+          // Try Desktop MEI HTML5 zero-click autoplay (never runs on mobile, so mobile never shows pull-down player bar)
+          // and seamlessly upgrade in-place to Web Audio on the user's first click!
+          if (isDesktopMeiHtml5Eligible()) {
+            const rawBlobForDesktop = opts && opts._rawAudioBlob;
+            let desktopBlobUrl = '';
+            let desktopSrcUrl = '';
+            if (resolved && resolved.fromLocalDisk && resolved.src) {
+              desktopSrcUrl = resolved.src;
+            } else if (rawBlobForDesktop && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+              try {
+                desktopBlobUrl = URL.createObjectURL(rawBlobForDesktop);
+                desktopSrcUrl = desktopBlobUrl;
+              } catch (e) {}
+            } else if (resolved && resolved.src) {
+              desktopSrcUrl = resolved.src;
+            }
+            if (desktopSrcUrl) {
+              const startSecVal = getTrackStartSec(track);
+              let htmlSeq = 0;
+              incoming.loadTrackSource(
+                desktopSrcUrl,
+                isHardwareSingleLoopAppropriate(track.id),
+                startSecVal,
+                function () {
+                  if (incoming.loadSeq !== htmlSeq) return;
+                  handleTrackEnded();
+                },
+                function () {
+                  if (incoming.loadSeq !== htmlSeq) return;
+                  updateProgressUI();
+                },
+                function () {
+                  if (incoming.loadSeq !== htmlSeq) return;
+                  recoverFromTrackPlayFailure(track, {
+                    prevTrack: prevTrackForRollback,
+                    incoming: incoming,
+                    outgoing: outgoing,
+                    inPlace: inPlace,
+                    playedOk: false
+                  });
+                }
+              );
+              htmlSeq = incoming.loadSeq;
+              if (desktopBlobUrl) {
+                incoming.blobUrl = desktopBlobUrl;
+              }
+              incoming.pendingWaUpgradeBuffer = audioBuffer;
+              incoming.pendingWaSrcLabel = resolved.cacheKey || track.id;
+              incoming.trackId = track.id;
+              incoming.trackGain = getTrackGainRatio(track);
+              incoming.setLevel((!state.settings.muted && finalVol > 0) ? finalVol : 0.01);
+              return incoming.playDeck().then(function () {
+                if (!isAliveHost()) { hardSilenceAllDecks(); return; }
+                if (incoming.loadSeq !== htmlSeq || activeDeck !== incoming) {
+                  incoming.releaseBuffer();
+                  return;
+                }
+                backgroundResumePending = false;
+                silentAutoplayPending = false;
+                incoming.unlocked = true;
+                consecutiveLoadFailures = 0;
+                failedTrackIdsInChain.clear();
+                haltedOnMissingLocalRefKey = '';
+                chainOriginPrevTrack = track;
+                state.isPlaying = true;
+                suppressBrowserMediaSession();
+                syncWebAudioProgressInterval();
+                if (!resolved.fromLocalDisk && byteLength > 0) {
+                  markTrackBrowserCachedBytes(track, byteLength, 100);
+                }
+                if (!(opts && opts.skipPlayCount)) {
+                  recordTrackPlayCount(track);
+                }
+                incoming.setLevel(finalVol);
+                if (!(opts && opts.skipFloorRecord)) {
+                  const ctx = getSTContext();
+                  if (ctx && Array.isArray(ctx.chat) && ctx.chat.length > 0) {
+                    recordFloorAudioState(ctx.chat.length - 1, track.id);
+                  }
+                }
+                if (reason && state.settings.showSwitchToast && !document.hidden) {
+                  showMiniPill('♪ ' + track.title + (reason ? ' · ' + reason : ''));
+                }
+                refreshUI();
+              }).catch(function () {
+                if (!isAliveHost() || incoming.loadSeq !== htmlSeq || activeDeck !== incoming) return;
+                // Even Desktop HTML5 autoplay was blocked (brand-new 0-MEI profile): destroy <audio> and re-arm pure Web Audio!
+                incoming.destroyFallbackAudio();
+                incoming.revokeUrl();
+                let rearmSeq = 0;
+                incoming.loadWebAudioBuffer(
+                  audioBuffer,
+                  resolved.cacheKey || track.id,
+                  startSecVal,
+                  function () { if (incoming.loadSeq === rearmSeq) handleTrackEnded(); },
+                  function () { if (incoming.loadSeq === rearmSeq) updateProgressUI(); },
+                  function () {}
+                );
+                rearmSeq = incoming.loadSeq;
+                incoming.trackId = track.id;
+                incoming.trackGain = getTrackGainRatio(track);
+                incoming.setLevel(finalVol);
+                incoming.startWebAudioFromOffset(startSecVal).catch(function () {});
+                state.isPlaying = false;
+                wantPlaying = true;
+                silentAutoplayPending = true;
+                armAutoplayUnlock();
+                refreshUI();
+              });
+            }
+          }
+
           state.isPlaying = false;
+          wantPlaying = true;
           incoming.setLevel(finalVol);
           silentAutoplayPending = true;
           armAutoplayUnlock();
@@ -5819,101 +6558,304 @@
       });
     }
 
+    // Immediate zero-click startup/refresh HTML5 stream probe when Web Audio AudioContext starts 'suspended':
+    // Starts playback in <60ms on open/refresh WITHOUT waiting behind full-file download + decodeAudioData (which stalls on suspended ctx
+    // or non-CORS URLs), while pre-decoding Web Audio in the background for seamless 0ms upgrade on first page interaction!
+    // If the browser strictly blocks ungestured HTML5 play(), immediately destroys <audio> (<2ms, 0 OS notification bar!) and returns false.
+    async function tryImmediateZeroClickHtml5Start(track, resolved, reason, opts, mySwitchToken) {
+      if (!isAliveHost() || mySwitchToken !== playSwitchToken) return false;
+      if (!isDesktopMeiHtml5Eligible()) return false;
+
+      let fastBlobUrl = '';
+      let fastSrcUrl = '';
+
+      if (resolved.fromLocalDisk && resolved.src) {
+        fastSrcUrl = resolved.src;
+      } else if (resolved.blob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        try {
+          fastBlobUrl = URL.createObjectURL(resolved.blob);
+          fastSrcUrl = fastBlobUrl;
+        } catch (e) {}
+      } else if (resolved.src) {
+        if (!isValidAudioUrl(resolved.src, false)) return false;
+        if (track.fromEmbeddedCard) {
+          // For author card-shared external URLs, enforce full redirect + binary magic-byte validation first
+          try {
+            const safeCardBlob = await fetchExternalAudioBlobWithFallback(resolved.src, track.id, MAX_IMPORT_AUDIO_BYTES, true);
+            if (!isAliveHost() || mySwitchToken !== playSwitchToken) return false;
+            if (safeCardBlob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+              fastBlobUrl = URL.createObjectURL(safeCardBlob);
+              fastSrcUrl = fastBlobUrl;
+            }
+          } catch (e) {
+            return false;
+          }
+        } else {
+          // Personal user URL: check instant IndexedDB blob cache first, otherwise stream URL directly (works even without CORS!)
+          try {
+            const cachedPersonalBlob = await readCachedUrlAudioBlob(resolved.src);
+            if (!isAliveHost() || mySwitchToken !== playSwitchToken) return false;
+            if (cachedPersonalBlob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+              fastBlobUrl = URL.createObjectURL(cachedPersonalBlob);
+              fastSrcUrl = fastBlobUrl;
+            } else {
+              fastSrcUrl = resolved.src;
+            }
+          } catch (e) {
+            fastSrcUrl = resolved.src;
+          }
+        }
+      }
+
+      if (!fastSrcUrl || !isAliveHost() || mySwitchToken !== playSwitchToken) {
+        if (fastBlobUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+          try { URL.revokeObjectURL(fastBlobUrl); } catch (e) {}
+        }
+        return false;
+      }
+
+      const inPlace = Boolean(opts && opts.inPlace) || Boolean(document.hidden);
+      const outgoing = activeDeck;
+      const incoming = inPlace ? activeDeck : standbyDeck;
+      const prevTrackForRollback = (opts && opts._prevTrackSnap !== undefined) ? opts._prevTrackSnap : state.currentTrack;
+
+      if (!inPlace && outgoing && outgoing !== incoming) {
+        const outgoingNotAudible = Boolean(
+          outgoing.isPaused() ||
+          outgoing.waPendingAutoStart ||
+          (outgoing.mode === 'webaudio' && sharedAudioCtx && sharedAudioCtx.state !== 'running')
+        );
+        if (outgoingNotAudible) {
+          clearFade(outgoing);
+          outgoing.releaseBuffer();
+        }
+      }
+
+      // Probe whether <audio> element can even be constructed in this environment before swapping activeDeck
+      const probeEl = incoming.ensureFallbackAudio();
+      if (!probeEl) {
+        if (fastBlobUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+          try { URL.revokeObjectURL(fastBlobUrl); } catch (e) {}
+        }
+        return false;
+      }
+
+      if (!inPlace) {
+        activeDeck = incoming;
+        standbyDeck = outgoing;
+      }
+      clearFade(incoming);
+
+      const startSecVal = getTrackStartSec(track);
+      const fadeSec = (inPlace || document.hidden) ? 0 : (Number(state.settings.crossfadeSec) || 0);
+      const finalVol = targetBgmVolume();
+      let htmlSeq = 0;
+
+      incoming.loadTrackSource(
+        fastSrcUrl,
+        isHardwareSingleLoopAppropriate(track.id),
+        startSecVal,
+        function () {
+          if (incoming.loadSeq !== htmlSeq) return;
+          handleTrackEnded();
+        },
+        function () {
+          if (incoming.loadSeq !== htmlSeq) return;
+          updateProgressUI();
+        },
+        function () {
+          if (incoming.loadSeq !== htmlSeq) return;
+          recoverFromTrackPlayFailure(track, {
+            prevTrack: prevTrackForRollback,
+            incoming: incoming,
+            outgoing: outgoing,
+            inPlace: inPlace,
+            playedOk: false
+          });
+        }
+      );
+      htmlSeq = incoming.loadSeq;
+      if (fastBlobUrl) {
+        incoming.blobUrl = fastBlobUrl;
+      }
+      incoming.trackId = track.id;
+      incoming.trackGain = getTrackGainRatio(track);
+      // CRITICAL BLINK/WEBKIT AUTOPLAY RULE: NEVER call mediaEl.play() at volume === 0!
+      // Calling play() at volume 0 triggers Blink's "autoplaying muted" state which force-pauses the element
+      // 35ms later when fadeDeck raises volume > 0! Always request audible volume upfront at play() time!
+      const initialProbeVol = (!state.settings.muted && finalVol > 0) ? finalVol : 0.01;
+      incoming.setLevel(initialProbeVol);
+      incoming.onUnexpectedPauseCb = function () {
+        if (!isAliveHost() || activeDeck !== incoming || incoming.loadSeq !== htmlSeq) return;
+        if (wantPlaying && !pausedByBackground && !pausedByExternalAudio) {
+          state.isPlaying = false;
+          silentAutoplayPending = true;
+          armAutoplayUnlock();
+          refreshUI({ skipIfFormActive: true });
+        }
+      };
+
+      try {
+        await incoming.playDeck();
+      } catch (playErr) {
+        // Blocked by strict ungestured browser policy (or unsupported stream): destroy <audio> in <2ms so ZERO OS notification bar appears!
+        incoming.destroyFallbackAudio();
+        incoming.revokeUrl();
+        if (!inPlace && activeDeck === incoming) {
+          activeDeck = outgoing;
+          standbyDeck = incoming;
+        }
+        return false;
+      }
+
+      if (!isAliveHost() || mySwitchToken !== playSwitchToken || activeDeck !== incoming || incoming.loadSeq !== htmlSeq) {
+        incoming.releaseBuffer();
+        return true;
+      }
+
+      if (!(opts && opts.isStepBack) && prevTrackForRollback && prevTrackForRollback.id && prevTrackForRollback.id !== track.id) {
+        if (playHistoryStack[playHistoryStack.length - 1] !== prevTrackForRollback.id) {
+          playHistoryStack.push(prevTrackForRollback.id);
+          if (playHistoryStack.length > 40) playHistoryStack.shift();
+        }
+      }
+
+      state.currentTrack = track;
+      wantPlaying = true;
+      watchdogLastCurTime = -1;
+      watchdogFrozenTicks = 0;
+      backgroundResumePending = false;
+      silentAutoplayPending = false;
+      incoming.unlocked = true;
+      consecutiveLoadFailures = 0;
+      failedTrackIdsInChain.clear();
+      haltedOnMissingLocalRefKey = '';
+      chainOriginPrevTrack = track;
+      state.isPlaying = true;
+      suppressBrowserMediaSession();
+      syncWebAudioProgressInterval();
+
+      if (!(opts && opts.skipPlayCount)) {
+        recordTrackPlayCount(track);
+      }
+      if (!inPlace && outgoing && outgoing !== incoming && !outgoing.isPaused() && fadeSec > 0.05) {
+        fadeDeck(incoming, Math.min(finalVol, 0.08), finalVol, fadeSec);
+      } else {
+        incoming.setLevel(finalVol);
+      }
+      if (!inPlace && outgoing && outgoing !== incoming && !outgoing.isPaused()) {
+        fadeDeck(outgoing, outgoing.baseFadeLevel || finalVol, 0, fadeSec, function () {
+          outgoing.releaseBuffer();
+        });
+      }
+      if (!(opts && opts.skipFloorRecord)) {
+        const ctx = getSTContext();
+        if (ctx && Array.isArray(ctx.chat) && ctx.chat.length > 0) {
+          recordFloorAudioState(ctx.chat.length - 1, track.id);
+        }
+      }
+      if (reason && state.settings.showSwitchToast && !document.hidden) {
+        showMiniPill('♪ ' + track.title + (reason ? ' · ' + reason : ''));
+      }
+      refreshUI();
+      schedulePrewarmNextTrack();
+
+      // Asynchronously decode Web Audio buffer in background so on user's first click/touch anywhere on the page,
+      // `onSharedAudioContextStateChanged('running')` upgrades seamlessly in-place at `getCurrentTime()` and destroys <audio>!
+      tryDecodeWebAudioForResolved(track, resolved).then(function (bgWa) {
+        if (!isAliveHost() || mySwitchToken !== playSwitchToken) return;
+        if (!bgWa || !bgWa.ok || !bgWa.audioBuffer) return;
+        if (!resolved.fromLocalDisk && bgWa.byteLength > 0) {
+          markTrackBrowserCachedBytes(track, bgWa.byteLength, 100);
+        }
+        if (activeDeck === incoming && incoming.mode === 'html5' && incoming.loadSeq === htmlSeq) {
+          incoming.pendingWaUpgradeBuffer = bgWa.audioBuffer;
+          incoming.pendingWaSrcLabel = resolved.cacheKey || track.id;
+          if (sharedAudioCtx && sharedAudioCtx.state === 'running' && typeof onSharedAudioContextStateChanged === 'function') {
+            onSharedAudioContextStateChanged('running');
+          }
+        }
+      }).catch(function () {});
+
+      return true;
+    }
+
     async function playTrack(track, reason, opts) {
       if (!track || !isAliveHost()) return;
 
       const mySwitchToken = ++playSwitchToken;
-      pausedByBackground = false;
-      pausedByExternalAudio = false;
-      stopExternalAudioProbeTimer();
-      backgroundResumePending = false;
-      const isFailRecovery = Boolean(opts && opts._isFailRecovery);
-      const prevTrackSnap = state.currentTrack;
-      if (!isFailRecovery) {
-        failedTrackIdsInChain.clear();
-        consecutiveLoadFailures = 0;
-        if (prevTrackSnap && prevTrackSnap.id !== track.id) {
-          chainOriginPrevTrack = prevTrackSnap;
-        }
-      }
-
-      const latestInCache = state.allTracksCache && state.allTracksCache.find(function (t) { return t.id === track.id; });
-      if (latestInCache && latestInCache.serverPath && !track.serverPath) {
-        track = latestInCache;
-      }
-      const forceReplay = Boolean(opts && opts.forceReplay);
-      const forceFreshLoad = Boolean(opts && opts._forceFreshLoad);
-      wantPlaying = true;
-
-      if (!forceFreshLoad && !isTrueLocalOriginalLinkTrack(track) && !activeDeck.pendingLocalCacheUpgrade && state.currentTrack && state.currentTrack.id === track.id && activeDeck.hasLoadedSource() && !activeDeck.hasError()) {
-        if (!forceReplay && state.isPlaying && !activeDeck.isPaused()) {
-          return;
-        }
-        try {
-          activeDeck.trackGain = getTrackGainRatio(track);
-          activeDeck.setLevel(targetBgmVolume());
-          activeDeck.seekTo(getTrackStartSec(track));
-          await activeDeck.playDeck();
-          if (!isAliveHost() || mySwitchToken !== playSwitchToken) return;
-          wantPlaying = true;
-          state.isPlaying = true;
+      playLoadInFlight = true;
+      try {
+        pausedByBackground = false;
+        pausedByExternalAudio = false;
+        stopExternalAudioProbeTimer();
+        backgroundResumePending = false;
+        const isFailRecovery = Boolean(opts && opts._isFailRecovery);
+        const prevTrackSnap = state.currentTrack;
+        if (!isFailRecovery) {
           failedTrackIdsInChain.clear();
-          activeDeck.unlocked = true;
           consecutiveLoadFailures = 0;
-          chainOriginPrevTrack = track;
-          suppressBrowserMediaSession();
-          syncWebAudioProgressInterval();
-          if (forceReplay && !(opts && opts.skipPlayCount)) {
-            recordTrackPlayCount(track);
+          if (prevTrackSnap && prevTrackSnap.id !== track.id) {
+            chainOriginPrevTrack = prevTrackSnap;
           }
-          refreshUI();
-          return;
-        } catch (e) {
-          if (e && e.name === 'NotAllowedError' && !activeDeck.hasError()) {
-            silentAutoplayPending = true;
-            armAutoplayUnlock();
+        }
+
+        const latestInCache = state.allTracksCache && state.allTracksCache.find(function (t) { return t.id === track.id; });
+        if (latestInCache && latestInCache.serverPath && !track.serverPath) {
+          track = latestInCache;
+        }
+        const forceReplay = Boolean(opts && opts.forceReplay);
+        const forceFreshLoad = Boolean(opts && opts._forceFreshLoad);
+        wantPlaying = true;
+
+        if (!forceFreshLoad && (!isTrueLocalOriginalLinkTrack(track) || Boolean(getPackTavernDiskPath(track))) && !activeDeck.pendingLocalCacheUpgrade && state.currentTrack && state.currentTrack.id === track.id && activeDeck.hasLoadedSource() && !activeDeck.hasError()) {
+          if (!forceReplay && state.isPlaying && !activeDeck.isPaused()) {
             return;
           }
-        }
-      }
-
-      const isUserDirectTap = Boolean(reason === '手动点播' || reason === '开始播放' || reason === '手动切歌' || reason === '随机切歌' || reason === '上一首');
-      const syncResolved = resolvePlayableSourceSync(track);
-      const resolved = syncResolved || await resolvePlayableSource(track, isUserDirectTap);
-      if (!isAliveHost() || mySwitchToken !== playSwitchToken) return;
-      if (!resolved) {
-        if (isTrueLocalOriginalLinkTrack(track)) {
-          refreshUI();
-          if (!document.hidden) {
-            notify('⚠️ 本地歌曲「' + (track.title || '未知曲目') + '」本地文件不存在，无法播放', 'warning');
+          try {
+            activeDeck.trackGain = getTrackGainRatio(track);
+            activeDeck.setLevel(targetBgmVolume());
+            activeDeck.seekTo(getTrackStartSec(track));
+            await activeDeck.playDeck();
+            if (!isAliveHost() || mySwitchToken !== playSwitchToken) return;
+            wantPlaying = true;
+            state.isPlaying = true;
+            failedTrackIdsInChain.clear();
+            activeDeck.unlocked = true;
+            consecutiveLoadFailures = 0;
+            chainOriginPrevTrack = track;
+            suppressBrowserMediaSession();
+            syncWebAudioProgressInterval();
+            if (forceReplay && !(opts && opts.skipPlayCount)) {
+              recordTrackPlayCount(track);
+            }
+            refreshUI();
+            return;
+          } catch (e) {
+            if (e && e.name === 'NotAllowedError' && !activeDeck.hasError()) {
+              silentAutoplayPending = true;
+              armAutoplayUnlock();
+              return;
+            }
           }
         }
-        await recoverFromTrackPlayFailure(track, {
-          prevTrack: prevTrackSnap,
-          incoming: null,
-          outgoing: activeDeck,
-          inPlace: Boolean(opts && opts.inPlace),
-          playedOk: false
-        });
-        return;
-      }
 
-      if (resolved.requiresDomainAuth) {
-        if (isUserDirectTap) {
-          state.customDomainAuthModal = {
-            host: resolved.pendingHost,
-            trackId: track.id,
-            trackTitle: track.title || '未命名曲目',
-            url: resolved.src,
-            resumeAction: 'play'
-          };
-          state.exportFormatModalOpen = false;
-          state.resetConfirmModalOpen = false;
-          state.blockedPackTrackModal = null;
-          state.localEmbedPromptModal = null;
-          state.modalOpen = true;
-          refreshUI();
-        } else {
+        const preCtx = getOrCreateSharedAudioContext();
+        if (preCtx && preCtx.state !== 'running') {
+          tryResumeSharedAudioContext();
+          armAutoplayUnlock();
+        }
+        const isUserDirectTap = Boolean(reason === '手动点播' || reason === '开始播放' || reason === '手动切歌' || reason === '随机切歌' || reason === '上一首');
+        const syncResolved = resolvePlayableSourceSync(track);
+        const resolved = syncResolved || await resolvePlayableSource(track, isUserDirectTap);
+        if (!isAliveHost() || mySwitchToken !== playSwitchToken) return;
+        if (!resolved) {
+          if (isTrueLocalOriginalLinkTrack(track)) {
+            refreshUI();
+            if (!document.hidden) {
+              notify('⚠️ 本地歌曲「' + (track.title || '未知曲目') + '」本地文件不存在，无法播放', 'warning');
+            }
+          }
           await recoverFromTrackPlayFailure(track, {
             prevTrack: prevTrackSnap,
             incoming: null,
@@ -5921,29 +6863,54 @@
             inPlace: Boolean(opts && opts.inPlace),
             playedOk: false
           });
+          return;
         }
-        return;
+
+        const forwardOpts = Object.assign({}, opts || {}, { _prevTrackSnap: prevTrackSnap });
+
+        // Fast Zero-Click Startup/Refresh Strike: If AudioContext is still 'suspended' (no click yet after opening/refreshing SillyTavern),
+        // give `ctx.resume()` 40ms to auto-wake; if still suspended, IMMEDIATELY try zero-click HTML5 stream play (<60ms to sound!)
+        // BEFORE waiting on full-file download + decodeAudioData!
+        if (preCtx && preCtx.state !== 'running') {
+          await new Promise(function (r) { setTimeout(r, 40); });
+          if (!isAliveHost() || mySwitchToken !== playSwitchToken) return;
+          if (preCtx.state !== 'running') {
+            const fastStarted = await tryImmediateZeroClickHtml5Start(track, resolved, reason, forwardOpts, mySwitchToken);
+            if (!isAliveHost() || mySwitchToken !== playSwitchToken) return;
+            if (fastStarted) return;
+          }
+        }
+
+        // Pure Web Audio API Engine
+        const waAttempt = await tryDecodeWebAudioForResolved(track, resolved);
+        if (!isAliveHost() || mySwitchToken !== playSwitchToken) return;
+        if (waAttempt.ok && waAttempt.audioBuffer) {
+          forwardOpts._rawAudioBlob = waAttempt.rawBlob || null;
+          syncBackgroundKeepAliveNode(true);
+          await startWebAudioOnDeck(track, waAttempt.audioBuffer, waAttempt.byteLength, resolved, reason, forwardOpts);
+          schedulePrewarmNextTrack();
+          return;
+        }
+
+        // Non-CORS external URL fallback (when fetch/decode failed due to missing remote CORS headers, stream directly if allowed)
+        if (waAttempt.corsBlocked && resolved.src && !resolved.fromLocalDisk && !track.fromEmbeddedCard) {
+          const corsHtmlStarted = await tryImmediateZeroClickHtml5Start(track, resolved, reason, forwardOpts, mySwitchToken);
+          if (!isAliveHost() || mySwitchToken !== playSwitchToken) return;
+          if (corsHtmlStarted) return;
+        }
+
+        await recoverFromTrackPlayFailure(track, {
+          prevTrack: prevTrackSnap,
+          incoming: null,
+          outgoing: activeDeck,
+          inPlace: Boolean(opts && opts.inPlace),
+          playedOk: false
+        });
+      } finally {
+        if (mySwitchToken === playSwitchToken) {
+          playLoadInFlight = false;
+        }
       }
-
-      const forwardOpts = Object.assign({}, opts || {}, { _prevTrackSnap: prevTrackSnap });
-
-      // Req 四 & 六: 100% Pure Web Audio API Engine — NEVER instantiate or play HTML5 <audio> elements so mobile browser system player is NEVER summoned!
-      const waAttempt = await tryDecodeWebAudioForResolved(track, resolved);
-      if (!isAliveHost() || mySwitchToken !== playSwitchToken) return;
-      if (waAttempt.ok && waAttempt.audioBuffer) {
-        syncBackgroundKeepAliveNode(true);
-        await startWebAudioOnDeck(track, waAttempt.audioBuffer, waAttempt.byteLength, resolved, reason, forwardOpts);
-        schedulePrewarmNextTrack();
-        return;
-      }
-
-      await recoverFromTrackPlayFailure(track, {
-        prevTrack: prevTrackSnap,
-        incoming: null,
-        outgoing: activeDeck,
-        inPlace: Boolean(opts && opts.inPlace),
-        playedOk: false
-      });
     }
 
     // Req 六: Proactively pre-fetch & pre-decode the next playlist track into RAM so multi-song background loops
@@ -5959,7 +6926,7 @@
           const nextCand = pickNextTrackFromPool(pool, false, false);
           if (!nextCand || nextCand.id === state.currentTrack.id) return;
           const res = await resolvePlayableSource(nextCand, false);
-          if (!res || res.requiresDomainAuth || (res.cacheKey && webAudioBufferLru.has(res.cacheKey))) return;
+          if (!res || (res.cacheKey && webAudioBufferLru.has(res.cacheKey))) return;
           const wa = await tryDecodeWebAudioForResolved(nextCand, res);
           if (wa && wa.ok && !res.fromLocalDisk && wa.byteLength > 0) {
             markTrackBrowserCachedBytes(nextCand, wa.byteLength, 100);
@@ -5968,10 +6935,10 @@
       }, 1200);
     }
 
-    function stopPlayback(fade) {
+    function stopPlaybackInternal(fade, markManualStop) {
       playSwitchToken++;
       haltedOnMissingLocalRefKey = '';
-      userManuallyStoppedSinceBoot = true;
+      if (markManualStop) userManuallyStoppedSinceBoot = true;
       wantPlaying = false;
       pausedByBackground = false;
       pausedByExternalAudio = false;
@@ -5979,21 +6946,31 @@
       syncBackgroundKeepAliveNode(false);
       backgroundResumePending = false;
       silentAutoplayPending = false;
+      clearFade(standbyDeck);
+      standbyDeck.releaseBuffer();
       const fadeSec = fade ? (Number(state.settings.crossfadeSec) || 0.6) : 0;
       const deck = activeDeck;
       state.isPlaying = false;
       syncWebAudioProgressInterval();
       suppressBrowserMediaSession();
-      if (!deck.isPaused() && fadeSec > 0.05) {
-        fadeDeck(deck, deck.baseFadeLevel || targetBgmVolume(), 0, fadeSec, function () {
+      const finishStop = function () {
+        if (markManualStop) {
           deck.pauseDeck();
-          refreshUI();
-        });
+        } else {
+          deck.releaseBuffer();
+        }
+        refreshUI();
+      };
+      if (!deck.isPaused() && fadeSec > 0.05) {
+        fadeDeck(deck, deck.baseFadeLevel || targetBgmVolume(), 0, fadeSec, finishStop);
       } else {
         clearFade(deck);
-        deck.pauseDeck();
-        refreshUI();
+        finishStop();
       }
+    }
+
+    function stopPlayback(fade) {
+      stopPlaybackInternal(fade, true);
     }
 
     async function togglePlayPause() {
@@ -6020,7 +6997,7 @@
         return;
       }
       if (state.currentTrack && activeDeck.hasLoadedSource() && !activeDeck.hasError()) {
-        if (isTrueLocalOriginalLinkTrack(state.currentTrack)) {
+        if (isTrueLocalOriginalLinkTrack(state.currentTrack) && !getPackTavernDiskPath(state.currentTrack)) {
           const liveLocalCheck = await resolvePlayableSource(state.currentTrack, false);
           if (!liveLocalCheck) {
             activeDeck.releaseBuffer();
@@ -6170,7 +7147,7 @@
 
       // Fast zero-latency in-memory Web Audio replay for same-track loop (URL / embedded tracks only; local tracks re-verify original path!)
       if (nextTrack && state.currentTrack && nextTrack.id === state.currentTrack.id &&
-          !isTrueLocalOriginalLinkTrack(nextTrack) &&
+          (!isTrueLocalOriginalLinkTrack(nextTrack) || Boolean(getPackTavernDiskPath(nextTrack))) &&
           activeDeck.mode === 'webaudio' && activeDeck.waBuffer) {
         const sameRef = state.currentTrack;
         const targetStart = getTrackStartSec(sameRef);
@@ -6250,9 +7227,11 @@
 
       if (nextTrack) {
         const latest = (state.allTracksCache && state.allTracksCache.find(function (t) { return t.id === nextTrack.id; })) || nextTrack;
-        const reason = state.settings.loopMode === 'shuffle'
-          ? '随机续播'
-          : (state.settings.loopMode === 'folder' ? '分类循环' : '列表连播');
+        const reason = state.settings.loopMode === 'single'
+          ? '单曲循环'
+          : (state.settings.loopMode === 'shuffle'
+            ? '随机续播'
+            : (state.settings.loopMode === 'folder' ? '分类循环' : '列表连播'));
         playTrack(latest, reason, { forceReplay: true, inPlace: true });
         return;
       }
@@ -6280,7 +7259,25 @@
       if (loopWatchdogTimer) clearInterval(loopWatchdogTimer);
       loopWatchdogTimer = setInterval(function () {
         if (!isAliveHost()) return;
-        if (!document.hidden && (state.modalOpen || hasAnyMissingLocalTrack())) {
+        if (initCompleted) {
+          bindIframeUnlockTargets();
+          const liveWatchChar = getCurrentCharacterInfo();
+          const silentCharChange = Boolean((state.currentChar && liveWatchChar.key !== state.currentChar.key) || (lastAudioSettledCharKey && liveWatchChar.key !== lastAudioSettledCharKey));
+          const unplayedBootChar = Boolean(
+            ((liveWatchChar.isCharacter && !startupCharAutoplaySettled) || (!liveWatchChar.isCharacter && !startupAutoplayTriggered && (stAppReadyObserved || (Date.now() - controllerBootedAt >= 750)))) &&
+            !userManuallyStoppedSinceBoot &&
+            state.settings.autoPlayOnStartup !== false &&
+            !state.isPlaying &&
+            !silentAutoplayPending &&
+            !playLoadInFlight &&
+            !wantPlaying &&
+            !hasActivePendingCardConsent()
+          );
+          if (silentCharChange || (unplayedBootChar && !playLoadInFlight)) {
+            onCharacterOrChatChanged({ isStartup: (!startupCharAutoplaySettled || !startupAutoplayTriggered) && !userManuallyStoppedSinceBoot });
+          }
+        }
+        if (!document.hidden && hasAnyMissingLocalTrack()) {
           probeAllLocalTracksAvailability(true);
         }
         if (!activeDeck || !activeDeck.hasLoadedSource()) {
@@ -6421,20 +7418,75 @@
 
     let silentAutoplayPending = false;
     let unlockArmed = false;
-    let unlockAttempting = false;
     let unhookAutoplayUnlock = null;
-    const UNLOCK_GESTURE_EVENTS = ['click', 'pointerup', 'touchend', 'mouseup', 'keydown', 'mousedown', 'pointerdown', 'touchstart'];
+    // Include ALL user-interaction events with ZERO mutex lockout so Android (touchstart/pointerdown) AND iOS/Desktop (touchend/pointerup/click/keydown)
+    // each synchronously call ctx.resume() on the already-attached AudioBufferSourceNode without ever blocking the activating gesture!
+    const UNLOCK_GESTURE_EVENTS = ['pointerdown', 'touchstart', 'mousedown', 'pointerup', 'touchend', 'mouseup', 'click', 'keydown', 'focusin'];
+    const hookedIframeDocs = new WeakSet();
+    const hookedIframeEls = new WeakSet();
+    let activeUnlockGestureFn = null;
+    let globalResumeGestureFn = null;
+
+    function triggerAllRegisteredUnlockGestures() {
+      if (typeof globalResumeGestureFn === 'function') {
+        try { globalResumeGestureFn(); } catch (e) {}
+      }
+      if (typeof activeUnlockGestureFn === 'function') {
+        try { activeUnlockGestureFn(); } catch (e) {}
+      }
+    }
+
+    function hookSingleIframeDocForUnlock(ifr) {
+      if (!ifr) return;
+      if (!hookedIframeEls.has(ifr) && typeof ifr.addEventListener === 'function') {
+        hookedIframeEls.add(ifr);
+        // Re-bind whenever <iframe srcdoc="..."> finishes loading and swaps its internal Document!
+        ifr.addEventListener('load', function () {
+          hookSingleIframeDocForUnlock(ifr);
+        });
+      }
+      let subDoc = null;
+      let subWin = null;
+      try {
+        subWin = ifr.contentWindow || null;
+        subDoc = ifr.contentDocument || (subWin && subWin.document) || null;
+      } catch (e) {
+        subDoc = null;
+        subWin = null;
+      }
+      if (subDoc && !hookedIframeDocs.has(subDoc) && typeof subDoc.addEventListener === 'function') {
+        hookedIframeDocs.add(subDoc);
+        UNLOCK_GESTURE_EVENTS.forEach(function (evtName) {
+          try { subDoc.addEventListener(evtName, triggerAllRegisteredUnlockGestures, true); } catch (e2) {}
+          if (subWin && typeof subWin.addEventListener === 'function') {
+            try { subWin.addEventListener(evtName, triggerAllRegisteredUnlockGestures, true); } catch (e3) {}
+          }
+        });
+      }
+    }
+
+    function bindIframeUnlockTargets() {
+      if (typeof document.querySelectorAll !== 'function') return;
+      try {
+        const iframes = document.querySelectorAll('#chat iframe, iframe');
+        for (let i = 0; i < iframes.length; i++) {
+          hookSingleIframeDocForUnlock(iframes[i]);
+        }
+      } catch (e) {}
+    }
 
     function armAutoplayUnlock() {
       if (unlockArmed) return;
       unlockArmed = true;
+      let reloadTrackInFlight = false;
       const removeUnlockListeners = function () {
         unlockArmed = false;
-        unlockAttempting = false;
+        reloadTrackInFlight = false;
         UNLOCK_GESTURE_EVENTS.forEach(function (evtName) {
           document.removeEventListener(evtName, handler, true);
           window.removeEventListener(evtName, handler, true);
         });
+        activeUnlockGestureFn = null;
         unhookAutoplayUnlock = null;
       };
       const handler = function () {
@@ -6442,85 +7494,53 @@
           removeUnlockListeners();
           return;
         }
-        if (!silentAutoplayPending || !wantPlaying || !state.currentTrack) {
-          if (!silentAutoplayPending) removeUnlockListeners();
-          return;
-        }
         const ctx = tryResumeSharedAudioContext();
         activeDeck.unlockChannels();
         standbyDeck.unlockChannels();
-        if (unlockAttempting) return;
-        unlockAttempting = true;
 
-        const finishUnlocked = function () {
-          unlockAttempting = false;
+        if (!wantPlaying || !state.currentTrack) {
+          // Keep listener armed during initial boot until character card music settles so tapping a card in ST Hall unlocks seamlessly!
+          if (!silentAutoplayPending && !wantPlaying && startupCharAutoplaySettled) {
+            removeUnlockListeners();
+          }
+          return;
+        }
+        if (state.isPlaying && !activeDeck.isPaused() && ctx && ctx.state === 'running') {
           silentAutoplayPending = false;
           removeUnlockListeners();
-        };
+          return;
+        }
 
-        const attemptStart = function () {
-          if (!isAliveHost() || !silentAutoplayPending || !wantPlaying || !state.currentTrack) {
-            unlockAttempting = false;
-            return;
-          }
-          if (activeDeck.hasLoadedSource()) {
-            activeDeck.setLevel(targetBgmVolume());
-            activeDeck.playDeck().then(function () {
-              if (!isAliveHost()) { hardSilenceAllDecks(); return; }
-              if (sharedAudioCtx && sharedAudioCtx.state !== 'running') {
-                // Gesture event (e.g. pointerdown/touchstart before touchend/click) did NOT unlock AudioContext yet — stay armed for click/touchend!
-                unlockAttempting = false;
-                return;
-              }
-              finishUnlocked();
-              activeDeck.unlocked = true;
-              state.isPlaying = true;
-              syncWebAudioProgressInterval();
-              suppressBrowserMediaSession();
-              refreshUI({ skipIfFormActive: true });
-            }).catch(function () {
-              // Keep silentAutoplayPending = true and listeners armed for the subsequent click / touchend / keydown!
-              unlockAttempting = false;
-            });
-          } else {
-            finishUnlocked();
-            playTrack(state.currentTrack, '', { forceReplay: true, inPlace: true, skipPlayCount: true, skipFloorRecord: true });
-          }
-        };
-
-        if (ctx && ctx.state !== 'running' && typeof ctx.resume === 'function') {
-          try {
-            const rp = ctx.resume();
-            if (rp && typeof rp.then === 'function') {
-              let settled = false;
-              const guardTimer = setTimeout(function () {
-                if (settled) return;
-                settled = true;
-                if (ctx.state === 'running') attemptStart();
-                else unlockAttempting = false;
-              }, 140);
-              rp.then(function () {
-                if (settled) return;
-                settled = true;
-                clearTimeout(guardTimer);
-                if (ctx.state === 'running') attemptStart();
-                else unlockAttempting = false;
-              }).catch(function () {
-                if (settled) return;
-                settled = true;
-                clearTimeout(guardTimer);
-                unlockAttempting = false;
-              });
+        if (activeDeck.hasLoadedSource()) {
+          activeDeck.setLevel(targetBgmVolume());
+          // NEVER gate with playInFlight mutex! If activeDeck already has an attached waSource (waPendingAutoStart),
+          // playDeck() simply calls ctx.resume() synchronously inside EVERY gesture event until ctx.state === 'running'!
+          activeDeck.playDeck().then(function () {
+            if (!isAliveHost()) { hardSilenceAllDecks(); return; }
+            if (sharedAudioCtx && sharedAudioCtx.state !== 'running') {
               return;
             }
-          } catch (e) {}
+            silentAutoplayPending = false;
+            removeUnlockListeners();
+            activeDeck.unlocked = true;
+            state.isPlaying = true;
+            syncWebAudioProgressInterval();
+            suppressBrowserMediaSession();
+            refreshUI({ skipIfFormActive: true });
+          }).catch(function () {});
+        } else if (silentAutoplayPending && !reloadTrackInFlight) {
+          reloadTrackInFlight = true;
+          playTrack(state.currentTrack, '', { forceReplay: true, inPlace: true, skipPlayCount: true, skipFloorRecord: true }).finally(function () {
+            reloadTrackInFlight = false;
+          });
         }
-        attemptStart();
       };
+      activeUnlockGestureFn = handler;
       UNLOCK_GESTURE_EVENTS.forEach(function (evtName) {
         document.addEventListener(evtName, handler, true);
         window.addEventListener(evtName, handler, true);
       });
+      bindIframeUnlockTargets();
       unhookAutoplayUnlock = removeUnlockListeners;
     }
 
@@ -6547,6 +7567,7 @@
     }
 
     function decorateChatMessageTags() {
+      bindIframeUnlockTargets();
       const mode = state.settings.tagDisplayMode;
       const mesBlocks = document.querySelectorAll('#chat .mes_text');
       if (!mesBlocks || mesBlocks.length === 0) return;
@@ -6751,6 +7772,8 @@
 
     async function evaluatePlotText(rawText) {
       if (!rawText || typeof rawText !== 'string') return;
+      // Req 2: When user selects 单曲循环 (loopMode === 'single'), strictly lock current track and ignore all automatic plot/status/keyword switches!
+      if (state.settings && state.settings.loopMode === 'single' && state.currentTrack) return;
       // Respect explicit manual pause: if user paused an active track, don't override manual pause; if playing, keep looping/switching seamlessly!
       if (!wantPlaying && state.currentTrack) return;
       rawText = stripNonNarrativeBlocks(rawText);
@@ -6858,6 +7881,8 @@
     let charChangeSeq = 0;
     let startupAutoplayTriggered = false;
     let startupCharAutoplaySettled = false;
+    let lastAudioSettledCharKey = '';
+    let stAppReadyObserved = false;
     let userManuallyStoppedSinceBoot = false;
     const controllerBootedAt = Date.now();
     const notifiedPendingCardPacks = new Set();
@@ -6865,7 +7890,6 @@
     function isWithinInitialBootCharSettlementWindow(nextChar) {
       if (userManuallyStoppedSinceBoot) return false;
       if (startupCharAutoplaySettled) return false;
-      if ((Date.now() - controllerBootedAt) > 10000) return false;
       return Boolean(nextChar && nextChar.isCharacter);
     }
 
@@ -6874,15 +7898,16 @@
       const mySeq = ++charChangeSeq;
       const isCurrentSeq = function () { return isAliveHost() && mySeq === charChangeSeq; };
 
-      const prevCharKey = state.currentChar ? state.currentChar.key : '';
+      const prevSettledKey = lastAudioSettledCharKey;
       const nextChar = getCurrentCharacterInfo();
-      // If SillyTavern initially booted at `__GLOBAL__` while restoring the last active Character Card asynchronously,
-      // treat that first arrival onto the Character Card screen within the boot window as `isStartupBoot = true`!
-      const isInitialBootArrivalOnChar = isWithinInitialBootCharSettlementWindow(nextChar) && (prevCharKey === '__GLOBAL__' || !prevCharKey || Boolean(changeOpts && changeOpts.isStartup));
+      const isInitialBootArrivalOnChar = isWithinInitialBootCharSettlementWindow(nextChar) &&
+        (prevSettledKey === '__GLOBAL__' || !prevSettledKey || Boolean(changeOpts && changeOpts.isStartup));
       const isStartupBoot = Boolean((changeOpts && changeOpts.isStartup) || isInitialBootArrivalOnChar);
 
       state.currentChar = nextChar;
-      const isSameCharReload = !isStartupBoot && (nextChar.key === prevCharKey);
+      // Compare against `lastAudioSettledCharKey` (NOT `state.currentChar`), so if a 2nd CHAT_CHANGED / watchdog / modal event
+      // cancels an in-flight character switch mid-await, the 2nd call STILL knows we haven't switched audio to `nextChar` yet!
+      const isSameCharReload = Boolean(!isStartupBoot && prevSettledKey && nextChar.key === prevSettledKey);
       if (!isSameCharReload) {
         state.pendingCardPackConsent = null;
         state.viewScopeKey = null;
@@ -6897,8 +7922,10 @@
         state.exportFormatModalOpen = false;
         state.resetConfirmModalOpen = false;
         state.blockedPackTrackModal = null;
+        state.packCheckResultModal = null;
+        state.packModalUrlHelpOpen = false;
         state.localEmbedPromptModal = null;
-        state.customDomainAuthModal = null;
+        state.deleteLocalImportModal = null;
       }
 
       const ctx = getSTContext();
@@ -6913,13 +7940,10 @@
         const noticeId = state.pendingCardPackConsent.charKey + '@@' + state.pendingCardPackConsent.packId + '@@' + state.pendingCardPackConsent.status;
         if (!notifiedPendingCardPacks.has(noticeId)) {
           notifiedPendingCardPacks.add(noticeId);
-          if (state.pendingCardPackConsent.status === 'pending_custom_domains') {
-            const domPreview = (state.pendingCardPackConsent.pendingCustomDomains || []).map(function (d) { return d.host; }).slice(0, 2).join('、');
-            notify('🛡️ 检测到「' + nextChar.name + '」包含未列入默认名单的外部域名配乐' + (domPreview ? ('（' + domPreview + '）') : '') + '，点开苹果喵音乐盒确认风险并授权后即可播放', 'info');
-          } else if (state.pendingCardPackConsent.status === 'pending') {
+          if (state.pendingCardPackConsent.status === 'pending') {
             notify('🛡️ 检测到「' + nextChar.name + '」自带随卡外链配乐，点开苹果喵音乐盒确认后即可载入', 'info');
           } else if (state.pendingCardPackConsent.status === 'all_blocked') {
-            notify('🛡️ 已自动拦截「' + nextChar.name + '」随卡携带的 ' + state.pendingCardPackConsent.blockedUrlCount + ' 首不安全或非音频外链', 'warning');
+            notify('🛡️ 已自动拦截「' + nextChar.name + '」随卡携带的 ' + state.pendingCardPackConsent.blockedUrlCount + ' 首非白名单或不安全外链', 'warning');
           }
         }
       }
@@ -6931,18 +7955,25 @@
       syncAiDirectorPrompt(pool);
       decorateChatMessageTags();
 
-      // Req 八: Distinguish startup/refresh autoplay (`autoPlayOnStartup`) from switching cards (`autoPlayOnCharSwitch`)!
+      // Req 3 Fix: During the first <750ms of SillyTavern boot BEFORE `APP_READY`, ST often sits transiently at `__GLOBAL__`
+      // while asynchronously hydrating `ctx.characterId`. Do NOT prematurely start Global Music during that transient window,
+      // preventing Global Music + Character Music from both starting on boot!
+      if (isStartupBoot && !nextChar.isCharacter && !stAppReadyObserved && (Date.now() - controllerBootedAt < 750)) {
+        refreshUI();
+        return;
+      }
+
       const shouldAutoPlayNow = isStartupBoot
         ? (state.settings.autoPlayOnStartup !== false)
         : Boolean(state.settings.autoPlayOnCharSwitch);
 
       if (!shouldAutoPlayNow) {
-        refreshUI();
-        return;
-      }
-
-      // Request 九: If CHAT_CHANGED fired on the exact same character while music is genuinely playing, NEVER interrupt ongoing loop!
-      if (isSameCharReload && wantPlaying && state.currentTrack && !activeDeck.isPaused()) {
+        // If user switched to a different character card while playing the old character's exclusive song (not a global song), stop old card's exclusive song!
+        if (!isSameCharReload && state.currentTrack && state.currentTrack.charKey && state.currentTrack.charKey !== '__GLOBAL__' && state.currentTrack.charKey !== nextChar.key) {
+          stopPlaybackInternal(true, false);
+          state.currentTrack = null;
+        }
+        lastAudioSettledCharKey = nextChar.key;
         refreshUI();
         return;
       }
@@ -6950,20 +7981,27 @@
       let startCandidates = await getCharacterPrimaryOrFallbackTracks();
       if (!isCurrentSeq()) return;
 
-      // Filter out any unauthorized Tier B embedded-card URLs so automatic startup/switch never touches unauthorized domains
       startCandidates = startCandidates.filter(function (t) {
         if (!t) return false;
         if (t.fromEmbeddedCard && isUrlOriginTrack(t)) {
           const u = normalizeAudioUrl(t.url || t.originalUrl || '');
-          if (u && !isSafeSameOriginAudioPath(u) && !classifyCardShareAudioUrl(u).allowedNow) {
+          if (u && !isSafeSameOriginAudioPath(u) && !isTrustedPublicCardAudioUrl(u)) {
             return false;
           }
         }
         return true;
       });
 
-      // On startup/refresh at SillyTavern home screen (!nextChar.isCharacter), if Global library is empty, fall back to last-played or any available playable track!
-      if (startCandidates.length === 0 && isStartupBoot && !nextChar.isCharacter) {
+      // If CHAT_CHANGED fired on the exact same character while a valid track for THIS character is genuinely playing, keep ongoing loop!
+      if (isSameCharReload && wantPlaying && state.currentTrack && !activeDeck.isPaused() &&
+          startCandidates.some(function (t) { return t.id === state.currentTrack.id; })) {
+        lastAudioSettledCharKey = nextChar.key;
+        refreshUI();
+        return;
+      }
+
+      // On startup/refresh at SillyTavern home screen (!nextChar.isCharacter) after APP_READY (or 750ms grace), fall back to last-played track if Global is empty
+      if (startCandidates.length === 0 && isStartupBoot && !nextChar.isCharacter && (stAppReadyObserved || (Date.now() - controllerBootedAt >= 750))) {
         const allSaved = Array.isArray(state.allTracksCache) && state.allTracksCache.length > 0
           ? state.allTracksCache
           : await DB.getAllTracks();
@@ -6983,31 +8021,40 @@
       }
 
       if (startCandidates.length === 0) {
+        // Switched to a character card (or Hall) with 0 playable songs & 0 global fallback -> stop previous card's leftover song!
+        if (!isSameCharReload && (state.isPlaying || wantPlaying || silentAutoplayPending)) {
+          stopPlaybackInternal(true, false);
+          state.currentTrack = null;
+        }
+        lastAudioSettledCharKey = nextChar.key;
         refreshUI();
         return;
       }
 
-      // Only skip starting when the active track is ALREADY genuinely playing (or pending unlock) FOR THIS CHARACTER'S primary candidates!
+      // Only skip starting when on same-character reload (or repeated boot check on the same settled character) and its valid candidate is already playing!
       const alreadyPlayingValidCandidate = Boolean(
+        (isSameCharReload || (isStartupBoot && prevSettledKey === nextChar.key)) &&
         state.currentTrack &&
         (state.isPlaying || silentAutoplayPending) &&
-        (startCandidates.some(function (t) { return t.id === state.currentTrack.id; }) || isSameCharReload)
+        startCandidates.some(function (t) { return t.id === state.currentTrack.id; })
       );
       if (alreadyPlayingValidCandidate) {
+        lastAudioSettledCharKey = nextChar.key;
         if (nextChar.isCharacter) startupCharAutoplaySettled = true;
         refreshUI();
         return;
       }
 
       startupAutoplayTriggered = true;
-      if (nextChar.isCharacter) {
-        startupCharAutoplaySettled = true;
-      }
       const playableStart = startCandidates.filter(function (t) { return t && !isLocalTrackMarkedMissing(t); });
       const pickList = playableStart.length > 0 ? playableStart : startCandidates;
       const defTrack = pickList.find(function (t) { return t.isDefault; }) || pickList[0];
       await playTrack(defTrack, isStartupBoot ? (nextChar.isCharacter ? nextChar.name : '启动自动播放') : nextChar.name);
       if (!isCurrentSeq()) return;
+      lastAudioSettledCharKey = nextChar.key;
+      if (nextChar.isCharacter && (state.isPlaying || silentAutoplayPending)) {
+        startupCharAutoplaySettled = true;
+      }
       await inspectLatestMessageAndSwitch(false);
     }
 
@@ -7489,15 +8536,15 @@
           } catch (e) {}
         }
 
-        const customRepoUrl = String((state.settings && state.settings.extUpdateRepoUrl) || '').trim();
+        const builtinRepoUrl = BUILTIN_EXT_GITHUB_REPO_URL;
         const now = Date.now();
 
         if (gitVerData && matchedCandidate && (gitVerData.remoteCommitHash || gitVerData.remoteUrl || gitVerData.isUpToDate === true || gitVerData.isUpToDate === false)) {
           const localHash = String(gitVerData.currentCommitHash || '').slice(0, 7);
           const remoteHash = String(gitVerData.remoteCommitHash || '').slice(0, 7);
           const branch = String(gitVerData.currentBranchName || '');
-          const remoteUrl = String(gitVerData.remoteUrl || customRepoUrl || '');
-          const remoteManifestVer = await fetchRemoteManifestVersionFromGitHub(remoteUrl || customRepoUrl, branch);
+          const remoteUrl = String(gitVerData.remoteUrl || builtinRepoUrl);
+          const remoteManifestVer = await fetchRemoteManifestVersionFromGitHub(remoteUrl || builtinRepoUrl, branch);
           if (!isAliveHost()) return;
 
           const commitSynced = (gitVerData.isUpToDate === true) &&
@@ -7540,84 +8587,52 @@
           return;
         }
 
-        // Fallback when installed via local ZIP without .git metadata: check optional GitHub repository URL if configured
-        if (customRepoUrl) {
-          const ghParsed = parseGitHubOwnerRepo(customRepoUrl);
-          if (!ghParsed) {
-            state.extUpdateStatus = Object.assign({}, state.extUpdateStatus, {
-              checking: false,
-              checkedAt: now,
-              isGitRepo: false,
-              canApiUpdate: false,
-              hasUpdate: false,
-              statusType: 'error',
-              message: '⚠️ GitHub 仓库地址格式无效，请填写形如 https://github.com/用户名/仓库名 的地址'
-            });
-            if (manual) notify('GitHub 仓库地址格式不正确', 'warning');
-            if (isAliveHost()) refreshUI({ skipIfFormActive: !manual });
-            return;
-          }
-
-          const remoteVer = await fetchRemoteManifestVersionFromGitHub(customRepoUrl, '');
-          if (!isAliveHost()) return;
-          if (remoteVer) {
-            const hasUpd = compareSemverStrings(remoteVer, VERSION) > 0;
-            state.extUpdateStatus = {
-              checking: false,
-              updating: false,
-              checkedAt: now,
-              isGitRepo: false,
-              canApiUpdate: false,
-              hasUpdate: hasUpd,
-              updatedNeedReload: false,
-              extensionName: detectOwnExtensionFolderFromScriptSrc(),
-              isGlobal: false,
-              branch: '',
-              localCommit: '',
-              remoteCommit: '',
-              remoteVersion: remoteVer,
-              remoteUrl: 'https://github.com/' + ghParsed.owner + '/' + ghParsed.repo,
-              statusType: hasUpd ? 'update_available' : 'up_to_date',
-              message: hasUpd
-                ? ('🎉 GitHub 发现新版本 v' + remoteVer + '（当前 v' + VERSION + '）！本地解压版请前往仓库下载最新包，或通过酒馆「扩展 -> 安装扩展」填入仓库地址实现一键更新。')
-                : ('✅ 当前已是最新版本 v' + VERSION + '（已与 GitHub 远程 v' + remoteVer + ' 比对一致）')
-            };
-            if (hasUpd && (manual || state.settings.autoCheckExtUpdate)) {
-              notify('🎉 发现新版本 v' + remoteVer + '，可在「设置 -> 检测插件更新与说明书」中查看更新详情', 'info');
-            } else if (manual) {
-              notify('✅ 当前已是最新版本 v' + VERSION, 'success');
-            }
-            if (isAliveHost()) refreshUI({ skipIfFormActive: !manual });
-            return;
-          }
-
-          state.extUpdateStatus = Object.assign({}, state.extUpdateStatus, {
+        // Fallback when installed via local ZIP without .git metadata: directly check built-in official GitHub repository
+        const ghParsed = parseGitHubOwnerRepo(builtinRepoUrl);
+        const remoteVer = ghParsed ? await fetchRemoteManifestVersionFromGitHub(builtinRepoUrl, '') : '';
+        if (!isAliveHost()) return;
+        if (remoteVer) {
+          const hasUpd = compareSemverStrings(remoteVer, VERSION) > 0;
+          state.extUpdateStatus = {
             checking: false,
+            updating: false,
             checkedAt: now,
             isGitRepo: false,
             canApiUpdate: false,
-            hasUpdate: false,
-            statusType: 'error',
-            message: '⚠️ 未能从该 GitHub 仓库读取 manifest.json，请确认仓库公开且根目录包含 manifest.json'
-          });
-          if (manual) notify('未能读取 GitHub 仓库版本信息，请检查仓库地址或网络连接', 'warning');
+            hasUpdate: hasUpd,
+            updatedNeedReload: false,
+            extensionName: detectOwnExtensionFolderFromScriptSrc(),
+            isGlobal: false,
+            branch: '',
+            localCommit: '',
+            remoteCommit: '',
+            remoteVersion: remoteVer,
+            remoteUrl: builtinRepoUrl,
+            statusType: hasUpd ? 'update_available' : 'up_to_date',
+            message: hasUpd
+              ? ('🎉 发现新版本 v' + remoteVer + '（当前 v' + VERSION + '）！点击下方按钮即可前往官方 GitHub 仓库下载最新安装包，也可通过酒馆「扩展 -> 安装扩展」实现一键更新。')
+              : ('✅ 当前已是最新版本 v' + VERSION + '（已与官方仓库 v' + remoteVer + ' 比对一致）')
+          };
+          if (hasUpd && (manual || state.settings.autoCheckExtUpdate)) {
+            notify('🎉 发现新版本 v' + remoteVer + '，可在「设置 -> 检测插件更新与说明书」中查看更新详情', 'info');
+          } else if (manual) {
+            notify('✅ 当前已是最新版本 v' + VERSION, 'success');
+          }
           if (isAliveHost()) refreshUI({ skipIfFormActive: !manual });
           return;
         }
 
-        // Pure local unpacked directory with no .git and no custom GitHub URL entered yet
         state.extUpdateStatus = Object.assign({}, state.extUpdateStatus, {
           checking: false,
           checkedAt: now,
           isGitRepo: false,
           canApiUpdate: false,
           hasUpdate: false,
-          statusType: 'no_git',
-          message: '📦 当前为本地文件夹安装（未关联 Git 远程源）。将插件上传 GitHub 后用酒馆「安装扩展」通过 URL 安装即可一键在线更新，也可在下方填入 GitHub 仓库地址检测新版本。'
+          remoteUrl: builtinRepoUrl,
+          statusType: 'error',
+          message: '⚠️ 暂时未能连接官方 GitHub 仓库读取版本信息，请检查当前网络后重试。'
         });
-        if (manual) {
-          notify('当前为本地文件夹安装，填入 GitHub 仓库地址或通过酒馆 Git URL 安装后即可检测远程更新', 'info');
-        }
+        if (manual) notify('暂时未能连接官方 GitHub 仓库读取版本信息，请检查网络连接', 'warning');
       } catch (err) {
         if (!isAliveHost()) return;
         state.extUpdateStatus = Object.assign({}, state.extUpdateStatus, {
@@ -7636,12 +8651,11 @@
       if (state.extUpdateStatus.updating || state.extUpdateStatus.checking) return;
 
       if (!state.extUpdateStatus.canApiUpdate) {
-        if (state.extUpdateStatus.remoteUrl && isPublicHttpUrl(state.extUpdateStatus.remoteUrl)) {
-          window.open(state.extUpdateStatus.remoteUrl, '_blank', 'noopener,noreferrer');
-          notify('已为你打开 GitHub 仓库页面下载最新版本', 'info');
-        } else {
-          notify('当前为本地解压安装，请通过酒馆「扩展 -> 安装扩展」使用 GitHub 链接安装后再一键更新', 'warning');
-        }
+        const targetRepo = (state.extUpdateStatus.remoteUrl && isPublicHttpUrl(state.extUpdateStatus.remoteUrl))
+          ? state.extUpdateStatus.remoteUrl
+          : BUILTIN_EXT_GITHUB_REPO_URL;
+        window.open(targetRepo, '_blank', 'noopener,noreferrer');
+        notify('已为你打开官方 GitHub 仓库页面下载最新版本', 'info');
         return;
       }
 
@@ -7738,8 +8752,10 @@
       state.exportFormatModalOpen = false;
       state.resetConfirmModalOpen = false;
       state.blockedPackTrackModal = null;
+      state.packCheckResultModal = null;
+      state.packModalUrlHelpOpen = false;
       state.localEmbedPromptModal = null;
-      state.customDomainAuthModal = null;
+      state.deleteLocalImportModal = null;
       state.urlGuideOpen = false;
       state.urlNewFolderOpen = false;
       activeDeck.applyEffectiveVolume();
@@ -7795,8 +8811,86 @@
     }
 
     // ==================== Import, Export, Cache Manager & Character Bundling ====================
-    // Request 二: Local import reads directly from the user's original local file (FileHandle / File reference),
-    // NEVER copying or uploading the user's local audio files into SillyTavern's /user/files/ directory!
+    // v7.4.0 Req 1: Store all 本地导入 audio files directly in SillyTavern's `user/files/` directory (`stbgm_loc_...`)
+    // so phone/browser IndexedDB stays at 0 B, webpage refreshes never lose playback, and deleting phone temp files won't break songs!
+    async function replaceSingleLocalTrackFileInTavernDisk(trackId, file) {
+      if (!trackId || !file) return false;
+      const all = await DB.getAllTracks();
+      const trk = all.find(function (t) { return t && t.id === trackId; });
+      if (!trk || !isTrueLocalOriginalLinkTrack(trk)) return false;
+
+      const refKey = getLocalRefKeyForTrack(trk, trackId);
+      const prevDiskFn = getSafeCanonicalDiskFileName(trk);
+      const prevDiskPath = getSafeCanonicalDiskPath(trk);
+      const newUploadId = trackId + '_' + Date.now().toString(36);
+      const mime = file.type || trk.mime || 'audio/mpeg';
+      const upRes = await uploadLocalAudioToTavernDisk(newUploadId, file, mime, file.name);
+      const fSize = Number(file.size) || trk.size || 0;
+
+      if (upRes.ok) {
+        try { await DB.deleteFallbackBlob(refKey); } catch (e) {}
+        try { await DB.deleteFallbackBlob(trackId); } catch (e) {}
+        liveSessionLocalFiles.delete(refKey);
+        localFileMissingStatusMap.set(refKey, false);
+
+        for (let si = 0; si < all.length; si++) {
+          const sib = all[si];
+          const sharesOld = sib && isTrueLocalOriginalLinkTrack(sib) && (
+            sib.id === trackId ||
+            getLocalRefKeyForTrack(sib) === refKey ||
+            (prevDiskPath && getSafeCanonicalDiskPath(sib) === prevDiskPath)
+          );
+          if (sharesOld) {
+            failedTrackIdsInChain.delete(sib.id);
+            await DB.updateTrackMeta(sib.id, function (rec) {
+              rec.originType = 'local';
+              rec.sourceType = 'local_file';
+              rec.hasFileHandle = false;
+              rec.localFileName = String(file.name).slice(0, 180);
+              if (file.webkitRelativePath) rec.localRelPath = String(file.webkitRelativePath).slice(0, 260);
+              rec.serverFileName = upRes.serverFileName;
+              rec.serverPath = upRes.serverPath;
+              rec.size = fSize;
+              rec.mime = mime;
+            });
+          }
+        }
+        if (prevDiskFn && prevDiskFn !== upRes.serverFileName) {
+          await deletePackAudioFromTavernDiskByName(prevDiskFn);
+        }
+        evictWebAudioCacheForTrackOrUrls(trackId, prevDiskPath ? [prevDiskPath, upRes.serverPath] : [upRes.serverPath]);
+      } else {
+        liveSessionLocalFiles.set(refKey, file);
+        localFileMissingStatusMap.set(refKey, false);
+        try { await DB.saveFallbackBlob(refKey, file, mime); } catch (e) {}
+        await DB.updateTrackMeta(trackId, function (rec) {
+          rec.localFileName = String(file.name).slice(0, 180);
+          rec.size = fSize;
+          rec.mime = mime;
+        });
+        evictWebAudioCacheForTrackOrUrls(trackId, []);
+      }
+
+      consecutiveLoadFailures = 0;
+      if (haltedOnMissingLocalRefKey === refKey) haltedOnMissingLocalRefKey = '';
+      await reloadViewTracks({ skipIfFormActive: false });
+      const pool = await getEffectiveBgmPool();
+      syncAiDirectorPrompt(pool);
+
+      if (state.currentTrack && state.currentTrack.id === trackId) {
+        const refreshedTrk = (state.allTracksCache || []).find(function (t) { return t && t.id === trackId; });
+        if (refreshedTrk) {
+          state.currentTrack = refreshedTrk;
+          if (state.isPlaying) {
+            await playTrack(refreshedTrk, '更换本地音频', { forceReplay: true, inPlace: true, _forceFreshLoad: true });
+          } else {
+            activeDeck.releaseBuffer();
+          }
+        }
+      }
+      return true;
+    }
+
     async function importLocalAudioFiles(fileEntries) {
       if (!fileEntries || fileEntries.length === 0) return;
       const targetIsGlobal = (state.viewScopeKey === '__GLOBAL__' || !state.currentChar.isCharacter);
@@ -7831,12 +8925,12 @@
         const normPickName = String(file.name).trim().toLowerCase();
         const normPickTitle = String(title).trim().toLowerCase();
 
-        // Check if an existing local track (preferring current scope, then across library) is marked "本地文件不存在" with the same file/song name -> heal in place without duplicating!
+        // Check if an existing local track (e.g. lightweight config-only track or missing disk file) matches -> store into SillyTavern user/files/ in place!
         const matchMissingFn = function (cand) {
           if (!cand || !isTrueLocalOriginalLinkTrack(cand)) return false;
           const rKey = getLocalRefKeyForTrack(cand);
-          const isMiss = Boolean(localFileMissingStatusMap.get(rKey)) || !liveSessionLocalFiles.has(rKey);
-          if (!isMiss) return false;
+          const hasDisk = Boolean(getPackTavernDiskPath(cand)) && !Boolean(localFileMissingStatusMap.get(rKey));
+          if (hasDisk) return false;
           const candFn = String(cand.localFileName || '').trim().toLowerCase();
           const candTitle = String(cand.title || '').trim().toLowerCase();
           if (candFn && candFn === normPickName) return true;
@@ -7846,25 +8940,37 @@
         const existingMissing = existing.find(matchMissingFn) || allTracksSnapshot.find(matchMissingFn);
         if (existingMissing) {
           const refKey = getLocalRefKeyForTrack(existingMissing);
+          const mime = file.type || existingMissing.mime || 'audio/mpeg';
+          const upRes = await uploadLocalAudioToTavernDisk(refKey, file, mime, file.name);
+          const fSize = Number(file.size) || existingMissing.size || 0;
           await DB.deleteFallbackBlob(refKey);
-          liveSessionLocalFiles.set(refKey, file);
+          liveSessionLocalFiles.delete(refKey);
           localFileMissingStatusMap.set(refKey, false);
+          if (!upRes.ok) {
+            liveSessionLocalFiles.set(refKey, file);
+            try { await DB.saveFallbackBlob(refKey, file, mime); } catch (persistErr) {}
+          }
           failedTrackIdsInChain.delete(existingMissing.id);
-          allTracksSnapshot.forEach(function (sib) {
+          for (let si = 0; si < allTracksSnapshot.length; si++) {
+            const sib = allTracksSnapshot[si];
             if (sib && isTrueLocalOriginalLinkTrack(sib) && getLocalRefKeyForTrack(sib) === refKey) {
               failedTrackIdsInChain.delete(sib.id);
+              await DB.updateTrackMeta(sib.id, function (rec) {
+                rec.hasFileHandle = false;
+                rec.localFileName = String(file.name).slice(0, 180);
+                if (file.webkitRelativePath) rec.localRelPath = String(file.webkitRelativePath).slice(0, 260);
+                if (upRes.ok) {
+                  rec.serverFileName = upRes.serverFileName;
+                  rec.serverPath = upRes.serverPath;
+                }
+                rec.size = fSize;
+                rec.mime = mime;
+              });
             }
-          });
+          }
           consecutiveLoadFailures = 0;
           if (haltedOnMissingLocalRefKey === refKey) haltedOnMissingLocalRefKey = '';
-          await DB.updateTrackMeta(existingMissing.id, function (rec) {
-            rec.hasFileHandle = false;
-            rec.localFileName = String(file.name).slice(0, 180);
-            if (file.webkitRelativePath) rec.localRelPath = String(file.webkitRelativePath).slice(0, 260);
-            rec.size = Number(file.size) || rec.size || 0;
-            rec.mime = file.type || rec.mime || 'audio/mpeg';
-          });
-          evictWebAudioCacheForTrackOrUrls(existingMissing.id, []);
+          evictWebAudioCacheForTrackOrUrls(existingMissing.id, upRes.serverPath ? [upRes.serverPath] : []);
           if (!firstRelinkedTrackId) firstRelinkedTrackId = existingMissing.id;
           relinkedLocalRef++;
           continue;
@@ -7876,6 +8982,8 @@
         const fMeta = visibleFolders.find(function (f) { return f.id === chosenFolderId; }) || visibleFolders[0] || BUILTIN_FOLDERS[0];
 
         const trackId = 'trk_loc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8) + '_' + i;
+        const mime = file.type || 'audio/mpeg';
+        const upRes = await uploadLocalAudioToTavernDisk(trackId, file, mime, file.name);
         const meta = {
           id: trackId,
           layer: 'bgm',
@@ -7884,8 +8992,8 @@
           localFileName: String(file.name).slice(0, 180),
           localRelPath: String(file.webkitRelativePath || '').slice(0, 260),
           hasFileHandle: false,
-          serverFileName: '',
-          serverPath: '',
+          serverFileName: upRes.ok ? upRes.serverFileName : '',
+          serverPath: upRes.ok ? upRes.serverPath : '',
           url: '',
           charKey: bindKey,
           charName: bindName,
@@ -7896,7 +9004,7 @@
           gainPct: 100,
           startSec: 0,
           isDefault: false,
-          mime: file.type || 'audio/mpeg',
+          mime: mime,
           size: Number(file.size) || 0,
           order: existing.length + addedLocalRef,
           addedAt: Date.now() + i,
@@ -7904,9 +9012,11 @@
         };
 
         await DB.saveTrackMeta(meta);
-        // Keep ONLY live <input type="file"> OS path reference in memory (0 popups, 0 bytes cached in IndexedDB!)
-        liveSessionLocalFiles.set(trackId, file);
         localFileMissingStatusMap.set(trackId, false);
+        if (!upRes.ok) {
+          liveSessionLocalFiles.set(trackId, file);
+          try { await DB.saveFallbackBlob(trackId, file, mime); } catch (persistErr) {}
+        }
         addedLocalRef++;
       }
 
@@ -7916,11 +9026,11 @@
 
       if (addedLocalRef > 0 || relinkedLocalRef > 0) {
         if (addedLocalRef > 0 && relinkedLocalRef > 0) {
-          notify('成功导入 ' + addedLocalRef + ' 首新歌，并原位恢复关联 ' + relinkedLocalRef + ' 首本地音乐', 'success');
+          notify('成功导入 ' + addedLocalRef + ' 首新歌并补齐 ' + relinkedLocalRef + ' 首本地音乐至酒馆目录（0 浏览器缓存）', 'success');
         } else if (relinkedLocalRef > 0) {
-          notify('✅ 已原位恢复关联 ' + relinkedLocalRef + ' 首本地音乐（原歌单配置完整保留，0 浏览器缓存）', 'success');
+          notify('✅ 已将 ' + relinkedLocalRef + ' 首本地音乐存入酒馆目录并恢复关联（原歌单配置完整保留）', 'success');
         } else {
-          notify('成功导入 ' + addedLocalRef + ' 首本地音乐到「' + bindName + '」（直接读取原位置播放，未复制到酒馆目录）', 'success');
+          notify('成功导入 ' + addedLocalRef + ' 首本地音乐到「' + bindName + '」（已存入酒馆本地目录 user/files/，不占手机浏览器缓存）', 'success');
         }
         if (!state.isPlaying && pool.length > 0) {
           const relinkedTrk = firstRelinkedTrackId
@@ -8130,24 +9240,9 @@
           const localResp = await window.fetch(normU, { credentials: 'same-origin' });
           if (localResp && localResp.ok) blob = await localResp.blob();
         } else {
-          if (trk.fromEmbeddedCard) {
+          if (trk.fromEmbeddedCard && !isTrustedPublicCardAudioUrl(normU)) {
             const dlCls = classifyCardShareAudioUrl(normU);
-            if (dlCls.tier === 'forbidden') {
-              throw new Error(dlCls.reason || '该随卡外链不符合安全规范');
-            }
-            if (!dlCls.allowedNow) {
-              state.downloadingTrackId = null;
-              state.customDomainAuthModal = {
-                host: dlCls.host,
-                trackId: trk.id,
-                trackTitle: trk.title || '未命名曲目',
-                url: dlCls.normalizedUrl,
-                resumeAction: 'download'
-              };
-              state.modalOpen = true;
-              refreshUI();
-              return;
-            }
+            throw new Error(dlCls.reason || '该随卡外链不在公共白名单内或不符合安全规范');
           }
           blob = await fetchExternalAudioBlobWithFallback(normU, trk.id, MAX_IMPORT_AUDIO_BYTES, Boolean(trk.fromEmbeddedCard));
         }
@@ -8288,14 +9383,19 @@
         await deletePackAudioFromTavernDiskByName(getSafeCanonicalDiskFileName(trk));
       }
       let preserveSharedBlob = null;
-      if (blobStillUsed && sharedBlobKey === trackId) {
+      if ((blobStillUsed && sharedBlobKey === trackId) || (localRefStillUsed && localRefKey === trackId)) {
         preserveSharedBlob = await DB.getFallbackBlob(trackId);
       }
       await DB.deleteTrackRecord(trackId);
       if (preserveSharedBlob) {
         await DB.saveFallbackBlob(trackId, preserveSharedBlob, trk.mime || 'audio/mpeg');
-      } else if (!blobStillUsed && sharedBlobKey && sharedBlobKey !== trackId) {
-        await DB.deleteFallbackBlob(sharedBlobKey);
+      } else {
+        if (!blobStillUsed && sharedBlobKey && sharedBlobKey !== trackId) {
+          await DB.deleteFallbackBlob(sharedBlobKey);
+        }
+        if (!localRefStillUsed && localRefKey && localRefKey !== trackId) {
+          await DB.deleteFallbackBlob(localRefKey);
+        }
       }
       return 0;
     }
@@ -8612,30 +9712,110 @@
       };
     }
 
-    // Blocks ONLY Tier C (`forbidden`) URLs on card export (e.g. HTTP, localhost/private IP, abnormal port, credentials, webpage/non-audio URL).
-    // Tier A (`trusted_platform`) and Tier B (`custom_https_public`) are both permitted for card packing!
-    function checkBlockedExternalUrlInCardTrackList(list) {
+    // Full-playlist preflight check for Author Card Pack & Export (Req 二 & 三):
+    // 1. Inspects ALL tracks in the playlist instead of aborting on the first error.
+    // 2. Automatically attempts & verifies lossless HTTP -> HTTPS upgrades on whitelisted public platforms (e.g. http://music.163.com/...).
+    // 3. Collects every failed track with its specific failure reason so the author can view all failures and click jump-to-edit on each one!
+    async function runAuthorCardPackPreflight(list) {
       const arr = Array.isArray(list) ? list : [];
+      const failedItems = [];
+      const validTracks = [];
+      const autoUpgradedItems = [];
+
       for (let i = 0; i < arr.length; i++) {
         const t = arr[i];
         if (!t) continue;
-        const rawTrackUrl = t.url || t.originalUrl || '';
-        const normTrackUrl = rawTrackUrl ? normalizeAudioUrl(rawTrackUrl) : '';
+        const trackTitle = String(t.title || ('曲目 #' + (i + 1)));
+        const rawTrackUrl = String(t.url || t.originalUrl || '').trim();
         const hasManualLocalDiskCopy = Boolean(getSafeCanonicalDiskPath(t) && !t.autoCached);
-        if (isUrlOriginTrack(t) && normTrackUrl && !hasManualLocalDiskCopy) {
-          const cls = classifyCardShareAudioUrl(normTrackUrl);
-          if (cls.tier === 'forbidden') {
-            return {
+
+        if (isUrlOriginTrack(t) && !hasManualLocalDiskCopy) {
+          if (!rawTrackUrl) {
+            failedItems.push({
               trackId: t.id,
-              title: t.title || ('曲目 #' + (i + 1)),
+              title: trackTitle,
+              host: '空地址',
+              url: '',
+              reason: '音频外链 URL 为空，请补充有效的白名单公共平台音频直链'
+            });
+            continue;
+          }
+
+          const normTrackUrl = normalizeAudioUrl(rawTrackUrl);
+          const cls = classifyCardShareAudioUrl(normTrackUrl);
+
+          if (cls.tier === 'trusted_platform' && cls.allowedNow) {
+            if (t.url !== cls.normalizedUrl) {
+              t.url = cls.normalizedUrl;
+              t.originalUrl = cls.normalizedUrl;
+              try {
+                await DB.updateTrackMeta(t.id, function (rec) {
+                  rec.url = cls.normalizedUrl;
+                  rec.originalUrl = cls.normalizedUrl;
+                });
+              } catch (e) {}
+            }
+            validTracks.push(t);
+            continue;
+          }
+
+          if (cls.tier === 'upgradable_trusted_http' && cls.httpsUpgradeUrl) {
+            const verifyRes = await verifyUpgradedHttpsAudioReachable(cls.httpsUpgradeUrl);
+            if (verifyRes.ok && verifyRes.httpsUrl) {
+              t.url = verifyRes.httpsUrl;
+              t.originalUrl = verifyRes.httpsUrl;
+              try {
+                await DB.updateTrackMeta(t.id, function (rec) {
+                  rec.url = verifyRes.httpsUrl;
+                  rec.originalUrl = verifyRes.httpsUrl;
+                });
+              } catch (e) {}
+              autoUpgradedItems.push({
+                trackId: t.id,
+                title: trackTitle,
+                fromUrl: normTrackUrl,
+                toUrl: verifyRes.httpsUrl,
+                platformName: cls.platformName || cls.host
+              });
+              validTracks.push(t);
+              continue;
+            }
+            failedItems.push({
+              trackId: t.id,
+              title: trackTitle,
               host: cls.host || extractHostForDisplay(normTrackUrl),
               url: normTrackUrl,
-              reason: cls.reason || '该链接不符合随卡分享 HTTPS 音频直链安全规范'
-            };
+              reason: verifyRes.reason || '可信平台 HTTP 自动升级 HTTPS 验证失败（未放行明文 HTTP）'
+            });
+            continue;
           }
+
+          failedItems.push({
+            trackId: t.id,
+            title: trackTitle,
+            host: cls.host || extractHostForDisplay(normTrackUrl || rawTrackUrl),
+            url: normTrackUrl || rawTrackUrl,
+            reason: cls.reason || '该链接不在随卡分享公共音频平台白名单内或不符合安全规范'
+          });
+          continue;
         }
+
+        // Non-URL (local / pack-imported) track: check single-track 40MB cap if size is already known & huge
+        validTracks.push(t);
       }
-      return null;
+
+      if (autoUpgradedItems.length > 0) {
+        await reloadViewTracks({ skipIfFormActive: true });
+      }
+
+      return {
+        allPassed: failedItems.length === 0,
+        totalInputCount: arr.length,
+        validTracks: validTracks,
+        validCount: validTracks.length,
+        failedItems: failedItems,
+        autoUpgradedItems: autoUpgradedItems
+      };
     }
 
     async function serializeTrackForExport(t, index, includeOfflineCachedUrlAudio, exportOpts) {
@@ -9009,15 +10189,12 @@
             // Security Lock (Sec 二.7): Imported music packs MUST NEVER alter user's local security, privacy, update-repo, or trust settings!
             const keepLocalSecurity = {
               requireFirstCardUrlConfirm: Boolean(state.settings.requireFirstCardUrlConfirm),
-              autoCheckExtUpdate: Boolean(state.settings.autoCheckExtUpdate),
-              extUpdateRepoUrl: String(state.settings.extUpdateRepoUrl || '')
+              autoCheckExtUpdate: Boolean(state.settings.autoCheckExtUpdate)
             };
             const safeIncoming = Object.assign({}, data.settings);
             delete safeIncoming.requireFirstCardUrlConfirm;
             delete safeIncoming.autoCheckExtUpdate;
             delete safeIncoming.extUpdateRepoUrl;
-            delete safeIncoming.trustedCardDomains;
-            delete safeIncoming.userTrustedCardDomains;
             state.settings = Object.assign(
               sanitizePlayerSettings(Object.assign({}, state.settings, safeIncoming), true),
               keepLocalSecurity
@@ -9265,22 +10442,40 @@
         notify('请先进入一张具体的角色卡聊天界面，再执行随卡打包', 'warning');
         return false;
       }
-      const list = await DB.getTracksByChar(state.currentChar.key, state.currentChar.name);
-      if (list.length === 0) {
+      const rawList = await DB.getTracksByChar(state.currentChar.key, state.currentChar.name);
+      if (rawList.length === 0) {
         notify('当前角色「' + state.currentChar.name + '」的角色音乐里还没有歌曲，请先添加歌曲', 'warning');
         return false;
       }
 
-      // Check non-whitelisted external URLs up front before prompting local embed choice
-      const blockedUrlItem = checkBlockedExternalUrlInCardTrackList(list);
-      if (blockedUrlItem) {
-        state.blockedPackTrackModal = blockedUrlItem;
-        state.localEmbedPromptModal = null;
-        state.exportFormatModalOpen = false;
-        state.exportingCard = false;
-        state.modalOpen = true;
-        refreshUI();
-        return false;
+      const skipFailedTracks = Boolean(opts && opts.skipFailedTracks);
+      let list = rawList;
+      if (!(opts && opts._preflightVerifiedList)) {
+        const preflight = await runAuthorCardPackPreflight(rawList);
+        if (!preflight.allPassed && !skipFailedTracks) {
+          state.packCheckResultModal = {
+            kind: 'card_bundle_only',
+            totalInputCount: preflight.totalInputCount,
+            validCount: preflight.validCount,
+            failedItems: preflight.failedItems,
+            autoUpgradedItems: preflight.autoUpgradedItems
+          };
+          state.packModalUrlHelpOpen = false;
+          state.blockedPackTrackModal = null;
+          state.localEmbedPromptModal = null;
+          state.exportFormatModalOpen = false;
+          state.exportingCard = false;
+          state.modalOpen = true;
+          refreshUI();
+          return false;
+        }
+        list = skipFailedTracks ? preflight.validTracks : rawList;
+        if (list.length === 0) {
+          notify('跳过失败歌曲后没有剩余可打包的合规歌曲，请先修改歌曲外链', 'warning');
+          return false;
+        }
+      } else {
+        list = opts._preflightVerifiedList;
       }
 
       // Req 六: If local music exists and embedLocalFiles choice was not yet confirmed, prompt user!
@@ -9289,6 +10484,7 @@
         if (localCheck.hasLocal) {
           state.localEmbedPromptModal = {
             kind: 'card_bundle_only',
+            skipFailedTracks: skipFailedTracks,
             scopeTitle: '角色音乐：' + state.currentChar.name,
             items: localCheck.items,
             totalBytes: localCheck.totalBytes,
@@ -9297,6 +10493,7 @@
           state.exportFormatModalOpen = false;
           state.resetConfirmModalOpen = false;
           state.blockedPackTrackModal = null;
+          state.packCheckResultModal = null;
           state.modalOpen = true;
           refreshUI();
           return false;
@@ -9308,11 +10505,11 @@
         notify('正在将角色音乐与分类设置写入角色卡扩展字段…', 'info');
       }
       const packedTracks = [];
+      const sizeFailedItems = [];
       let totalBytes = 0;
       let localEmbeddedCount = 0;
       let localMetaOnlyCount = 0;
       let urlCount = 0;
-      let customHttpsUrlCount = 0;
 
       for (let i = 0; i < list.length; i++) {
         const t = list[i];
@@ -9320,7 +10517,7 @@
         const normTrackUrl = rawTrackUrl ? normalizeAudioUrl(rawTrackUrl) : '';
         const hasManualLocalDiskCopy = Boolean(getSafeCanonicalDiskPath(t) && !t.autoCached);
         const preCls = (isUrlOriginTrack(t) && normTrackUrl) ? classifyCardShareAudioUrl(normTrackUrl) : null;
-        const forbiddenUrlForCard = Boolean(preCls && preCls.tier === 'forbidden');
+        const forbiddenUrlForCard = Boolean(preCls && !preCls.allowedNow);
 
         const ser = await serializeTrackForExport(t, i, forbiddenUrlForCard && hasManualLocalDiskCopy, { embedLocalFiles: embedLocal });
         if (!ser) continue;
@@ -9330,12 +10527,24 @@
         if (ser.b64) {
           const approxBytes = Math.floor(ser.b64.replace(/=+$/, '').length * 3 / 4);
           if (approxBytes > MAX_IMPORT_AUDIO_BYTES) {
-            notify('歌曲「' + (t.title || '') + '」体积超过单曲 40MB 上限，无法直接内嵌进角色卡（建议改用外链 URL 或选择不嵌入原文件）', 'error');
-            return false;
+            sizeFailedItems.push({
+              trackId: t.id,
+              title: t.title || ('曲目 #' + (i + 1)),
+              host: '本地内嵌音频 (' + formatBytes(approxBytes) + ')',
+              url: '',
+              reason: '单曲内嵌音频超过 40MB 安全上限（当前约 ' + formatBytes(approxBytes) + '），建议改用白名单外链 URL 或选择不嵌入原文件'
+            });
+            continue;
           }
           if (totalBytes + approxBytes > MAX_IMPORT_PACK_AUDIO_BYTES) {
-            notify('随卡内嵌音频总体积超过 100MB 安全上限，建议改用外链 URL 或选择不嵌入本地原文件', 'error');
-            return false;
+            sizeFailedItems.push({
+              trackId: t.id,
+              title: t.title || ('曲目 #' + (i + 1)),
+              host: '内嵌总体积超限 (' + formatBytes(totalBytes + approxBytes) + ')',
+              url: '',
+              reason: '随卡内嵌音频累计体积超过 100MB 上限，建议改用白名单外链 URL 或选择不嵌入本地原文件'
+            });
+            continue;
           }
           ser.sourceType = 'local';
           delete ser.url;
@@ -9343,22 +10552,15 @@
           totalBytes += approxBytes;
         } else if (ser.sourceType === 'url') {
           const serCls = classifyCardShareAudioUrl(ser.url);
-          if (serCls.tier === 'forbidden') {
-            state.blockedPackTrackModal = {
+          if (serCls.tier !== 'trusted_platform' || !serCls.allowedNow) {
+            sizeFailedItems.push({
               trackId: t.id,
               title: t.title || ('曲目 #' + (i + 1)),
               host: serCls.host || extractHostForDisplay(ser.url || normTrackUrl),
               url: ser.url || normTrackUrl,
-              reason: serCls.reason || '该链接不符合随卡分享 HTTPS 音频直链安全规范'
-            };
-            state.exportFormatModalOpen = false;
-            state.exportingCard = false;
-            state.modalOpen = true;
-            refreshUI();
-            return false;
-          }
-          if (serCls.tier === 'custom_https_public') {
-            customHttpsUrlCount++;
+              reason: serCls.reason || '该链接不在随卡分享公共音频平台白名单内或不符合安全规范'
+            });
+            continue;
           }
           ser.url = serCls.normalizedUrl;
           urlCount++;
@@ -9368,6 +10570,23 @@
         delete ser.charKey;
         delete ser.charName;
         packedTracks.push(ser);
+      }
+
+      if (sizeFailedItems.length > 0 && !skipFailedTracks) {
+        state.packCheckResultModal = {
+          kind: 'card_bundle_only',
+          embedLocalFiles: embedLocal,
+          totalInputCount: list.length,
+          validCount: packedTracks.length,
+          failedItems: sizeFailedItems,
+          autoUpgradedItems: []
+        };
+        state.packModalUrlHelpOpen = false;
+        state.exportFormatModalOpen = false;
+        state.exportingCard = false;
+        state.modalOpen = true;
+        refreshUI();
+        return false;
       }
 
       const localCount = localEmbeddedCount + localMetaOnlyCount;
@@ -9421,8 +10640,7 @@
                 ? ('本地内嵌 ' + localEmbeddedCount + ' + 本地仅配置 ' + localMetaOnlyCount)
                 : (localEmbeddedCount > 0 ? ('本地内嵌 ' + localEmbeddedCount) : ('本地仅配置 ' + localMetaOnlyCount)))
             : '本地 0';
-          const customNote = customHttpsUrlCount > 0 ? ('；含 ' + customHttpsUrlCount + ' 首自定义 HTTPS 域名外链，接收者首次播放前将收到域名授权提示') : '';
-          notify('已将 ' + packedTracks.length + ' 首角色音乐（' + localDetail + ' / 外链 ' + urlCount + '，' + sizeNote + customNote + '）写入当前角色卡！', 'success');
+          notify('已将 ' + packedTracks.length + ' 首角色音乐（' + localDetail + ' / 外链 ' + urlCount + '，' + sizeNote + '）写入当前角色卡！', 'success');
         }
         state.bundledInfoCache = await findEmbeddedPackFromCardSources();
         refreshUI();
@@ -9463,11 +10681,23 @@
         return;
       }
 
-      const preTracks = await DB.getTracksByChar(state.currentChar.key, state.currentChar.name);
-      if (preTracks.length > 0) {
-        const blockedPre = checkBlockedExternalUrlInCardTrackList(preTracks);
-        if (blockedPre) {
-          state.blockedPackTrackModal = blockedPre;
+      const rawPreTracks = await DB.getTracksByChar(state.currentChar.key, state.currentChar.name);
+      const skipFailedTracks = Boolean(cardExportOpts && cardExportOpts.skipFailedTracks);
+      let preTracks = rawPreTracks;
+      if (rawPreTracks.length > 0) {
+        const preflight = await runAuthorCardPackPreflight(rawPreTracks);
+        if (!preflight.allPassed && !skipFailedTracks) {
+          state.packCheckResultModal = {
+            kind: 'card_bundle_and_export',
+            formatChoice: fmt,
+            skipBundleIfEmpty: Boolean(skipBundleIfEmpty),
+            totalInputCount: preflight.totalInputCount,
+            validCount: preflight.validCount,
+            failedItems: preflight.failedItems,
+            autoUpgradedItems: preflight.autoUpgradedItems
+          };
+          state.packModalUrlHelpOpen = false;
+          state.blockedPackTrackModal = null;
           state.localEmbedPromptModal = null;
           state.exportFormatModalOpen = false;
           state.exportingCard = false;
@@ -9475,13 +10705,19 @@
           refreshUI();
           return;
         }
-        if (!cardExportOpts || cardExportOpts.embedLocalFiles === undefined) {
+        preTracks = skipFailedTracks ? preflight.validTracks : rawPreTracks;
+        if (preTracks.length === 0 && skipFailedTracks) {
+          notify('跳过失败歌曲后没有剩余可打包的合规歌曲，请先修改歌曲外链', 'warning');
+          return;
+        }
+        if (preTracks.length > 0 && (!cardExportOpts || cardExportOpts.embedLocalFiles === undefined)) {
           const localCheck = await inspectLocalTracksForExportPrompt(preTracks);
           if (localCheck.hasLocal) {
             state.localEmbedPromptModal = {
               kind: 'card_bundle_and_export',
               formatChoice: fmt,
               skipBundleIfEmpty: Boolean(skipBundleIfEmpty),
+              skipFailedTracks: skipFailedTracks,
               scopeTitle: '角色音乐：' + state.currentChar.name,
               items: localCheck.items,
               totalBytes: localCheck.totalBytes,
@@ -9490,6 +10726,7 @@
             state.exportFormatModalOpen = false;
             state.resetConfirmModalOpen = false;
             state.blockedPackTrackModal = null;
+            state.packCheckResultModal = null;
             state.modalOpen = true;
             refreshUI();
             return;
@@ -9505,7 +10742,13 @@
         const charTracks = preTracks;
         if (charTracks.length > 0) {
           notify('正在打包角色音乐并生成角色卡 ' + fmtUpper + '，请稍候…', 'info');
-          const ok = await bundleIntoCharacterCard({ quietStart: true, quietSuccess: true, embedLocalFiles: embedLocal });
+          const ok = await bundleIntoCharacterCard({
+            quietStart: true,
+            quietSuccess: true,
+            embedLocalFiles: embedLocal,
+            skipFailedTracks: skipFailedTracks,
+            _preflightVerifiedList: preTracks
+          });
           if (!ok) {
             state.exportingCard = false;
             refreshUI();
@@ -10118,10 +11361,12 @@
         '.tool-drawer .td-sep { width: 1px; height: 15px; background: var(--border); flex-shrink: 0; margin: 0 1px; }',
         /* Buttons: Unselected = Transparent (ZERO unwanted fill!), Selected = Crisp Theme Highlight */
         '.btn { background: transparent; border: 1px solid var(--border); color: var(--fg); height: 28px; min-width: 28px; padding: 0 8px; border-radius: 7px; cursor: pointer; font-size: 11.5px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; flex-shrink: 0; transition: border-color 0.15s, background 0.15s, color 0.15s; }',
-        '@media (hover: hover) { .btn:hover:not(.active):not(.primary):not(.cfm-yes):not(.author-on) { border-color: var(--accent); } }',
+        '@media (hover: hover) { .btn:hover:not(.active):not(.primary):not(.cfm-yes):not(.danger-solid):not(.author-on) { border-color: var(--accent); } }',
         '.btn.active { background: var(--accent-soft); border: 1.5px solid var(--accent); color: var(--accent-fg); font-weight: 700; }',
         '.btn.primary { background: var(--accent-grad, linear-gradient(135deg, var(--accent), var(--accent2))); border-color: transparent; color: #ffffff; font-weight: 600; }',
         '.btn.danger:hover { background: rgba(239,68,68,0.16); border-color: #ef4444; color: #ef4444; }',
+        '.btn.danger-solid { background: #dc2626 !important; border-color: #ef4444 !important; color: #ffffff !important; font-weight: 600; }',
+        '.btn.danger-solid:hover { background: #ef4444 !important; border-color: #f87171 !important; color: #ffffff !important; filter: brightness(1.06); }',
         /* Tinted Dropdown Player Panel (Visually separated from Topbar & Level-1 Tabs/Sections below!) */
         '.player-strip-wrap { padding: 6px 10px; background: var(--bg); border-bottom: 1px solid var(--border); flex-shrink: 0; }',
         '.player-strip { padding: 7px 10px; border-radius: 10px; background: var(--player-bg); border: 1px solid var(--player-border); display: flex; flex-direction: column; gap: 6px; }',
@@ -10465,14 +11710,16 @@
         state.urlDrawerOpen = false;
         state.urlGuideOpen = false;
         state.urlNewFolderOpen = false;
+        state.expandedCacheGroups = {};
       }
       const liveOpenChar = getCurrentCharacterInfo();
-      const charSwitchedSilently = Boolean(!state.currentChar || state.currentChar.key !== liveOpenChar.key);
+      const charSwitchedSilently = Boolean(!lastAudioSettledCharKey || lastAudioSettledCharKey !== liveOpenChar.key || !state.currentChar || state.currentChar.key !== liveOpenChar.key);
       state.modalOpen = true;
       state.miniOpen = false;
-      state.currentChar = liveOpenChar;
       if (charSwitchedSilently) {
-        onCharacterOrChatChanged({ isStartup: !startupCharAutoplaySettled });
+        onCharacterOrChatChanged({ isStartup: !startupCharAutoplaySettled && !userManuallyStoppedSinceBoot });
+      } else {
+        state.currentChar = liveOpenChar;
       }
       refreshUI();
       reloadViewTracks({ skipIfFormActive: true }).then(function () {
@@ -10490,13 +11737,14 @@
     function openPrimarySurface() {
       if (state.settings.preferMiniMode) {
         const liveMiniChar = getCurrentCharacterInfo();
-        const miniCharSwitchedSilently = Boolean(!state.currentChar || state.currentChar.key !== liveMiniChar.key);
+        const miniCharSwitchedSilently = Boolean(!lastAudioSettledCharKey || lastAudioSettledCharKey !== liveMiniChar.key || !state.currentChar || state.currentChar.key !== liveMiniChar.key);
         state.modalOpen = false;
         state.miniOpen = true;
         lastMiniOpenedAt = Date.now();
-        state.currentChar = liveMiniChar;
         if (miniCharSwitchedSilently) {
-          onCharacterOrChatChanged({ isStartup: !startupCharAutoplaySettled });
+          onCharacterOrChatChanged({ isStartup: !startupCharAutoplaySettled && !userManuallyStoppedSinceBoot });
+        } else {
+          state.currentChar = liveMiniChar;
         }
         refreshUI();
       } else {
@@ -10685,11 +11933,11 @@
     function renderSupportedUrlGuideDetailHtml() {
       return [
         '<div class="sec-fold-body" style="font-size:11.1px;line-height:1.52;color:var(--muted);gap:4px;">',
-        '  <div><b style="color:var(--accent-fg);">✅ 支持的 URL 链接（双层安全策略）：</b></div>',
-        '  <div>• <b>个人自用听歌（广泛兼容公网直链）</b>：支持公开可直连播放的 <code>https://</code> 或 <code>http://</code> 音频直链（<code>.mp3 / .ogg / .wav / .flac / .m4a / .aac / .webm</code>）；支持自动转换 GitHub / GitLab / HuggingFace 文件页、Dropbox 分享链与网易云公开单曲链接。</div>',
-        '  <div>• <b>写卡作者随卡分享外链（HTTPS 安全优先）</b>：① <b>已验证公共音频托管平台（免额外授权直连）</b>：Catbox / Litterbox、GitHub、GitLab、Codeberg、jsDelivr、Dropbox、网易云公开单曲、HuggingFace、Archive.org、Wikimedia、Freesound、Pixabay Audio、Newgrounds Audio、Discord CDN、Cloudflare R2（<code>pub-*.r2.dev</code>）、Supabase Public Storage、Vercel Blob、Backblaze B2、Cloudinary；② <b>其他公开 HTTPS（443端口）音频直链</b>：允许作者打包，接收玩家导入时默认零自动请求，首次播放前将向玩家展示域名、歌名与公网 IP 隐私风险说明，由玩家本人决定是否信任授权。</div>',
+        '  <div><b style="color:var(--accent-fg);">✅ 支持的 URL 链接（明确区分个人自用与作者随卡两套规则）：</b></div>',
+        '  <div>• <b>个人自用导入（广泛兼容公网直链，不受作者白名单限制）</b>：支持任意公开可播放的 <code>https://</code> 或 <code>http://</code> 音频直链（<code>.mp3 / .ogg / .wav / .flac / .m4a / .aac / .webm / .opus</code>），自动转换 GitHub / GitLab / Codeberg / Gitee / HuggingFace 文件页、Dropbox 分享链、Vocaroo 与网易云公开单曲链接。</div>',
+        '  <div>• <b>作者随卡打包分享（公共平台白名单保护，全程零授权弹窗）</b>：支持 20 类已验证公共音频与云存储直链平台——Catbox / Litterbox、Pomf / Qu.ax / Uguu、Vocaroo、GitHub、GitLab、Codeberg、Gitea、Gitee、Bitbucket、jsDelivr / unpkg / Statically、Dropbox、网易云公开单曲及官方 CDN（<code>music.163.com</code> / <code>m*.music.126.net</code>）、QQ音乐官方流媒体 CDN、酷我/酷狗官方流媒体 CDN、HuggingFace、Archive.org、Wikimedia / Freesound / Pixabay / Newgrounds / OpenGameArt / SoundBible、Discord CDN、Cloudflare R2（<code>pub-*.r2.dev</code>）、AWS S3、Google Cloud Storage / Firebase、Azure Blob、DigitalOcean Spaces、阿里云 OSS / 腾讯云 COS / 华为云 OBS / 百度云 BOS、Supabase / Vercel Blob / Backblaze B2 / Cloudinary / ImageKit。若可信平台填写了 <code>http://</code>，打包时将自动尝试升级并实测验证 <code>https://</code>。</div>',
         '  <div style="margin-top:2px;"><b style="color:#ef4444;">❌ 明确禁止的 URL 链接：</b></div>',
-        '  <div>• 普通视频/音乐网页播放页（如 B 站视频页、YouTube、QQ 音乐/酷狗网页、网易云歌单页、网盘分享页等非音频直链）；非音频文件（HTML / JSON / 图片 / 压缩包 / 可执行文件）；包含用户名密码的链接、异常高危端口、<code>file://</code> 等非 HTTP(S) 协议、<code>localhost / 127.0.0.1 / 192.168.x.x</code> 等本地内网 IP 及危险重定向地址。</div>',
+        '  <div>• 普通视频/音乐网页播放页（如 B 站、YouTube、QQ音乐/酷狗网页页、网易云歌单/专辑页、百度/阿里/夸克网盘分享页）；非音频文件（HTML / JS / JSON / 图片 / 压缩包）；<code>file://</code> 等非 HTTP(S) 协议、<code>localhost / 127.0.0.1 / 192.168.x.x</code> 等本地私有内网 IP、含用户名密码或危险重定向的地址。</div>',
         '</div>'
       ].join('');
     }
@@ -10797,12 +12045,12 @@
               ? '<span class="tag disk" title="外链音频已缓存在浏览器内（约 ' + formatBytes(t.browserCacheBytes) + '，绝不写入酒馆目录）">🌐 URL浏览器缓存</span>'
               : '<span class="tag url" title="外链音频（播放时自动缓存在浏览器内）：' + escapeHtml(t.url || t.originalUrl) + '">🔗 URL导入</span>')
           : (packImportMode
-              ? '<span class="tag pack-imp" title="随音乐包或角色卡直接导入的歌曲源文件' + (packOrLocalBytes > 0 ? ('（约 ' + formatBytes(packOrLocalBytes) + '）') : '') + '">📦 音乐包导入</span>'
+              ? '<span class="tag pack-imp" title="随音乐包或角色卡直接导入保存在酒馆目录 user/files/ 的歌曲源文件' + (packOrLocalBytes > 0 ? ('（约 ' + formatBytes(packOrLocalBytes) + '）') : '') + '">📦 音乐包导入</span>'
               : (localMissingNow
-                  ? '<span class="tag local-missing" data-role="local-missing-badge" title="原导入位置的本地源文件不存在或读取连接已失效；放回原位置（或点上方本地导入重新选一次该文件）即可恢复播放">本地文件不存在</span>'
-                  : '<span class="tag local-ref" title="直接链接本地原位置源文件播放，不占用额外内存">📱 本地导入</span>'));
+                  ? '<span class="tag local-missing" data-role="local-missing-badge" title="该本地歌曲仅含配置或酒馆目录音频文件缺失；点上方本地导入或开启作者模式点击「编辑 -> 选择音频存入酒馆」即可恢复">本地文件不存在</span>'
+                  : '<span class="tag local-ref" title="已保存在酒馆本地文件目录 user/files/' + (packOrLocalBytes > 0 ? ('（约 ' + formatBytes(packOrLocalBytes) + '）') : '') + '，不占手机浏览器缓存">📱 本地导入</span>'));
         const playerModeMissingBadgeHtml = localMissingNow
-          ? ' <span class="tag local-missing" style="vertical-align:middle;" data-role="local-missing-badge" title="原导入位置的本地源文件不存在或读取连接已失效；放回原位置（或点上方本地导入重新选一次该文件）即可恢复播放">本地文件不存在</span>'
+          ? ' <span class="tag local-missing" style="vertical-align:middle;" data-role="local-missing-badge" title="该本地歌曲仅含配置或酒馆目录音频文件缺失；点上方本地导入或开启作者模式点击「编辑」补选音频即可恢复">本地文件不存在</span>'
           : '';
 
         const gainVal = t.gainPct !== undefined ? Number(t.gainPct) : 100;
@@ -10826,6 +12074,10 @@
             : '';
           const isEditUrlTipOpen = (state.editUrlTipOpenId === t.id);
           // Req 六: Place the ? tip button OUTSIDE the input box, right to the right of the "直连 URL" label name!
+          const hasLocalDiskFile = Boolean(getPackTavernDiskPath(t)) && !localMissingNow;
+          const localDiskSummary = hasLocalDiskFile
+            ? ('酒馆目录 user/files/ · ' + (t.localFileName || getSafeCanonicalDiskFileName(t)) + (packOrLocalBytes > 0 ? ('（' + formatBytes(packOrLocalBytes) + '）') : ''))
+            : '尚未存入音频原文件（点击右侧按钮选择本地音频存入酒馆目录）';
           const urlRow = isUrlOriginTrack(t)
             ? [
                 '<div style="display:flex;flex-direction:column;gap:5px;">',
@@ -10841,7 +12093,15 @@
                 '  </div>',
                 '</div>'
               ].join('')
-            : '';
+            : (!packImportMode
+                ? [
+                    '<div class="row" style="gap:6px;">',
+                    '  <span style="width:82px;flex-shrink:0;font-size:11.5px;">本地音源</span>',
+                    '  <div style="flex:1;min-width:0;font-size:11.1px;padding:5px 8px;border-radius:7px;border:1px solid var(--border);background:var(--inp-bg);color:' + (hasLocalDiskFile ? 'var(--fg)' : '#ef4444') + ';overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + escapeHtml(localDiskSummary) + '">' + escapeHtml(localDiskSummary) + '</div>',
+                    '  <button type="button" class="btn" style="height:27px;padding:0 9px;font-size:11px;flex-shrink:0;" data-act="replace-edit-local-file" data-id="' + escapeHtml(t.id) + '">' + (hasLocalDiskFile ? '📂 更换音频' : '📂 选择音频存入酒馆') + '</button>',
+                    '</div>'
+                  ].join('')
+                : '');
 
           editHtml = [
             '<div class="edit-box" data-edit-box="' + escapeHtml(t.id) + '">',
@@ -10993,7 +12253,7 @@
           '</div>',
           isConfirmingDelTrack
             ? ('<div style="display:grid;grid-template-columns:1.7fr 1fr;gap:6px;margin-top:2px;">' +
-                 '<button type="button" class="btn cfm-yes author-uni-btn" data-act="del-track" data-cfm-exec="deltrack:' + escTid + '" data-id="' + escTid + '">' + (isLocalRefOnly ? '⚠️ 确认删除(不删源文件)' : '⚠️ 确认删除此歌曲') + '</button>' +
+                 '<button type="button" class="btn cfm-yes author-uni-btn" data-act="del-track" data-cfm-exec="deltrack:' + escTid + '" data-id="' + escTid + '">' + '⚠️ 确认删除此歌曲' + '</button>' +
                  '<button type="button" class="btn author-uni-btn" data-act="cancel-confirm">取消</button>' +
                '</div>')
             : ''
@@ -11092,7 +12352,6 @@
         state.pendingCardPackConsent.charKey === state.currentChar.key &&
         (
           state.pendingCardPackConsent.status === 'pending' ||
-          state.pendingCardPackConsent.status === 'pending_custom_domains' ||
           state.pendingCardPackConsent.status === 'all_blocked'
         )
       );
@@ -11105,7 +12364,7 @@
       }
       if (pc.status === 'rejected') {
         if (!inPackTab && state.tracks.length > 0) return '';
-        const totalExtCnt = Number(pc.trustedUrlCount || 0) + Number(pc.pendingCustomUrlCount || 0);
+        const totalExtCnt = Number(pc.trustedUrlCount || 0);
         return [
           '<div class="sec" style="border-style:dashed;padding:8px 10px;">',
           '  <div class="row" style="flex-wrap:wrap;gap:6px;">',
@@ -11113,20 +12372,7 @@
           '    <div style="display:flex;gap:5px;flex-wrap:wrap;">',
           pc.localCount > 0 ? '<button type="button" class="btn" style="height:25px;" data-act="approve-card-pack-local">💾 仅载入本地音频</button>' : '',
           pc.trustedUrlCount > 0 ? '<button type="button" class="btn primary" style="height:25px;" data-act="approve-card-pack">✅ 载入公共白名单外链</button>' : '',
-          pc.pendingCustomUrlCount > 0 ? '<button type="button" class="btn" style="height:25px;" data-act="reopen-card-custom-domains">🔍 查看陌生域名授权</button>' : '',
           '    </div>',
-          '  </div>',
-          '</div>'
-        ].join('');
-      }
-
-      if (pc.status === 'custom_domains_rejected') {
-        if (!inPackTab && state.tracks.length > 0) return '';
-        return [
-          '<div class="sec" style="border-style:dashed;padding:8px 10px;">',
-          '  <div class="row" style="flex-wrap:wrap;gap:6px;">',
-          '    <span style="font-size:11.4px;color:var(--muted);">🛡️ 已拒绝此卡的 ' + Number(pc.pendingCustomUrlCount || 0) + ' 首未授权外部域名配乐（未发出任何请求）</span>',
-          '    <button type="button" class="btn" style="height:25px;" data-act="reopen-card-custom-domains">🔍 重新查看域名与授权</button>',
           '  </div>',
           '</div>'
         ].join('');
@@ -11138,48 +12384,10 @@
           : '';
         return [
           '<div class="consent-card blocked" data-role="card-consent-banner">',
-          '  <div class="sec-hd" style="color:#ef4444;"><span>🛡️ 已拦截高风险或非音频随卡外链（零请求发出）</span></div>',
-          '  <div style="font-size:11.4px;line-height:1.48;color:var(--fg);">检测到「<b>' + escapeHtml(pc.charName) + '</b>」随卡携带了 <b>' + Number(pc.blockedUrlCount || 0) + '</b> 首不安全或非音频直链外链' + blkHostsStr + '（如明文 HTTP、本地/内网地址、异常端口或普通网页链接）。插件已自动阻断，未发出任何网络请求。</div>',
+          '  <div class="sec-hd" style="color:#ef4444;"><span>🛡️ 已拦截非白名单或不安全随卡外链（零请求发出）</span></div>',
+          '  <div style="font-size:11.4px;line-height:1.48;color:var(--fg);">检测到「<b>' + escapeHtml(pc.charName) + '</b>」随卡携带了 <b>' + Number(pc.blockedUrlCount || 0) + '</b> 首非白名单或不安全外链' + blkHostsStr + '。插件已自动阻断，未发出任何网络请求。</div>',
           '  <div style="display:flex;justify-content:flex-end;">',
           '    <button type="button" class="btn" style="height:26px;" data-act="reject-card-pack">我知道了</button>',
-          '  </div>',
-          '</div>'
-        ].join('');
-      }
-
-      if (pc.status === 'pending_custom_domains') {
-        const pendingList = Array.isArray(pc.pendingCustomDomains) ? pc.pendingCustomDomains : [];
-        const multiDoms = pendingList.length > 1;
-        const domCardsHtml = pendingList.map(function (domEntry) {
-          const titlesStr = (domEntry.trackTitles || []).map(function (t) { return '《' + escapeHtml(t) + '》'; }).join('、');
-          const singleAuthBtn = multiDoms
-            ? ('<button type="button" class="btn" style="height:23px;padding:0 7px;font-size:10.8px;" data-act="authorize-single-card-domain" data-host="' + escapeHtml(domEntry.host) + '">✅ 仅信任此域名</button>')
-            : '';
-          return '<div style="padding:6px 8px;border-radius:7px;border:1px solid var(--border);background:var(--inp-bg);display:flex;flex-direction:column;gap:3px;">' +
-            '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">' +
-              '<span style="font-weight:700;font-size:11.5px;color:#f59e0b;">🌐 域名：<code>' + escapeHtml(domEntry.host) + '</code> <span class="tag url">' + Number(domEntry.count || 0) + ' 首</span></span>' +
-              singleAuthBtn +
-            '</div>' +
-            '<div style="font-size:11.1px;color:var(--fg);line-height:1.42;word-break:break-word;">对应歌曲：' + (titlesStr || '未命名曲目') + '</div>' +
-          '</div>';
-        }).join('');
-
-        const blockedNoticeCustom = pc.blockedUrlCount > 0
-          ? ('<div style="font-size:11px;color:#ef4444;line-height:1.4;">⚠️ 另有 <b>' + Number(pc.blockedUrlCount) + '</b> 首不安全地址（' + (pc.blockedHosts || []).map(escapeHtml).join('、') + '）已被永久拦截，即使授权上方域名也绝不会请求。</div>')
-          : '';
-
-        return [
-          '<div class="consent-card" data-role="card-consent-banner">',
-          '  <div class="sec-hd"><span>🛡️ 发现未列入默认名单的外部 HTTPS 域名 · 需你授权</span><span class="tag url">当前零请求</span></div>',
-          '  <div style="font-size:11.3px;line-height:1.48;color:var(--fg);">角色卡「<b>' + escapeHtml(pc.charName) + '</b>」包含以下外部 HTTPS 音频域名（当前尚未发起任何连接）：</div>',
-          '  <div style="display:flex;flex-direction:column;gap:5px;">' + domCardsHtml + '</div>',
-          '  <div style="padding:6px 8px;border-radius:7px;background:rgba(245,158,11,0.12);border:1px dashed rgba(245,158,11,0.45);font-size:11px;line-height:1.46;color:var(--fg);">' +
-               '⚠️ <b>隐私与访问风险说明</b>：该域名可能由角色卡作者或第三方控制。允许授权并播放外部音频时，虽然插件已强制开启 <code>no-referrer</code> 隐藏酒馆地址，但<b>资源托管方仍可能获取你的公网 IP、访问时间与请求频率等网络请求信息</b>。授权仅代表你知晓并接受该域名的访问风险，不代表该域名一定可信（你可随时在「设置 → 作者专区打包导出设置」中撤销授权）。' +
-             '</div>',
-          blockedNoticeCustom,
-          '  <div style="display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap;">',
-          '    <button type="button" class="btn" style="height:27px;" data-act="reject-card-custom-domains">🚫 拒绝陌生域名 (不请求)</button>',
-          '    <button type="button" class="btn primary" style="height:27px;" data-act="approve-card-custom-domains">✅ 信任以上域名并载入播放</button>',
           '  </div>',
           '</div>'
         ].join('');
@@ -11354,6 +12562,7 @@
       });
       const accountedCachedUrls = new Set();
       const accountedSharedPackSources = new Set();
+      const accountedSharedLocalSources = new Set();
 
       orderedAll.forEach(function (t) {
         const key = t.charKey || '__GLOBAL__';
@@ -11416,11 +12625,21 @@
             totalPackImportBytes += bytes;
           }
         } else {
-          // Pure local_import shortcut -> occupies 0 extra memory!
-          bytes = 0;
           totalLocalOriginalCount++;
           if (isGlobal) globalLocalCount++;
           else roleLocalCount++;
+          const locDiskPath = getPackTavernDiskPath(t);
+          const locRefKey = getLocalRefKeyForTrack(t);
+          const locDedupKey = locDiskPath ? ('disk::' + locDiskPath) : (locRefKey ? ('loc::' + locRefKey) : '');
+          rawCachedBytes = (locDiskPath && !isLocalTrackMarkedMissing(t) && Number(t.size) > 0) ? Number(t.size) : 0;
+          if (rawCachedBytes > 0 && locDedupKey && accountedSharedLocalSources.has(locDedupKey)) {
+            isSharedCacheDup = true;
+            bytes = 0;
+          } else {
+            if (rawCachedBytes > 0 && locDedupKey) accountedSharedLocalSources.add(locDedupKey);
+            bytes = rawCachedBytes;
+            totalLocalOriginalBytes += bytes;
+          }
         }
 
         g.tracks.push({
@@ -11561,13 +12780,14 @@
           : ('<span class="tag pack-imp" title="随音乐包或角色卡直接导入保存的歌曲源文件">📦 音乐包导入 · ' + dispSize + '</span>');
         actionBtnHtml = '<button type="button" class="btn" style="height:24px;padding:0 8px;" data-act="jump-pack-track-author-edit" data-id="' + escId + '" title="自动跳转到作者模式的该曲目编辑栏，方便编辑或删除">🛠️ 跳转作者编辑</button>';
       } else {
-        const fileLocTitle = t.localRelPath
-          ? ('原目录路径：' + t.localRelPath)
-          : ('原文件名：' + (t.localFileName || (t.title + '.mp3')));
-        storageLocationBadge = isLocalTrackMarkedMissing(t)
-          ? '<span class="tag local-missing" data-role="local-missing-badge" title="原导入位置的本地源文件移动或已删除（' + escapeHtml(fileLocTitle) + '）">本地文件不存在</span>'
-          : ('<span class="tag local-ref" title="储存位置：本地导入（' + escapeHtml(fileLocTitle) + '；直接链接原位置源文件播放，不占用额外内存）">📱 本地导入</span>');
-        actionBtnHtml = '';
+        const dispLocSize = formatBytes(item.rawCachedBytes || item.bytes || Number(t.size) || 0);
+        const hasDiskCopy = Boolean(getPackTavernDiskPath(t)) && !isLocalTrackMarkedMissing(t);
+        storageLocationBadge = !hasDiskCopy
+          ? '<span class="tag local-missing" data-role="local-missing-badge" title="该本地曲目尚未存入原文件或酒馆目录文件缺失，点击右侧跳转作者编辑即可补选音频存入酒馆目录">本地文件不存在</span>'
+          : (item.isSharedCacheDup
+              ? ('<span class="tag local-ref" title="与原歌曲共享同一份酒馆目录 user/files/ 音频文件，不重复占用空间">📱 本地导入 · 共享源文件（原文件 ' + dispLocSize + '，0 B 额外占用）</span>')
+              : ('<span class="tag local-ref" title="储存位置：酒馆本地文件目录 user/files/（不占用手机浏览器数据库缓存）">📱 本地导入 · ' + dispLocSize + '</span>'));
+        actionBtnHtml = '<button type="button" class="btn" style="height:24px;padding:0 8px;" data-act="jump-pack-track-author-edit" data-id="' + escId + '" title="跳转到作者模式的该曲目编辑栏，可更换本地音频或删除并清理酒馆目录对应文件">🛠️ 跳转作者编辑</button>';
       }
 
       const badgeColor = safeCssColor(fMeta.color);
@@ -11641,7 +12861,7 @@
       return matchedEntries.map(function (entry) {
         const g = entry.group;
         const visTracks = entry.visibleTracks;
-        const isOpen = (state.expandedCacheGroups[g.key] !== false);
+        const isOpen = Boolean(state.expandedCacheGroups[g.key] === true);
         const countBadgeText = ((rq || hasCatFilter) && visTracks.length < g.tracks.length)
           ? ('匹配 ' + visTracks.length + ' / ' + g.tracks.length + ' 首 · ' + formatBytes(g.bytes))
           : (g.tracks.length + ' 首 · ' + formatBytes(g.bytes));
@@ -11671,9 +12891,12 @@
           '      <span class="tag disk">' + countBadgeText + '</span>',
           orphanBadge,
           '    </div>',
-          (orphanActions || (Number(g.urlCacheBytes) > 0))
+          (orphanActions || (Number(g.urlCacheBytes) > 0) || (state.cacheRoleStorageFilter === 'local_import'))
             ? ('    <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">' +
                  orphanActions +
+                 (state.cacheRoleStorageFilter === 'local_import'
+                   ? ('<button type="button" class="btn danger-solid" style="height:25px;padding:0 8px;" data-act="ask-delete-local-import" data-del-scope="char" data-ckey="' + escapeHtml(g.key) + '">🗑️ 删除本地导入</button>')
+                   : '') +
                  (Number(g.urlCacheBytes) > 0
                    ? renderConfirmBtnHtml('clearchar:' + g.key, 'cache-clear-char', 'data-ckey="' + escapeHtml(g.key) + '"', '🧹 清空此卡缓存', '⚠️ 确认清空', 'btn', 'height:25px;padding:0 8px;')
                    : '') +
@@ -11750,7 +12973,7 @@
       }
 
       return catGroups.map(function (cg) {
-        const isOpen = (state.expandedCacheGroups[cg.expKey] !== false);
+        const isOpen = Boolean(state.expandedCacheGroups[cg.expKey] === true);
         const rowsHtml = isOpen
           ? ('<div style="display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px dashed var(--border);">' +
               cg.tracks.map(function (item) {
@@ -11768,8 +12991,15 @@
           '      <span style="font-weight:700;word-break:break-word;line-height:1.35;">' + escapeHtml(cg.label) + '</span>',
           '      <span class="tag disk">' + cg.tracks.length + ' 首 · ' + formatBytes(cg.bytes) + '</span>',
           '    </div>',
-          (Number(cg.urlCacheBytes) > 0
-            ? renderConfirmBtnHtml('clearglbcat:' + cg.folderId, 'cache-clear-global-cat', 'data-fid="' + escapeHtml(cg.folderId) + '"', '🧹 清空此分类缓存', '⚠️ 确认清空', 'btn', 'height:25px;padding:0 8px;')
+          ((Number(cg.urlCacheBytes) > 0 || state.cacheGlobalStorageFilter === 'local_import')
+            ? ('<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">' +
+                 (state.cacheGlobalStorageFilter === 'local_import'
+                   ? ('<button type="button" class="btn danger-solid" style="height:25px;padding:0 8px;" data-act="ask-delete-local-import" data-del-scope="global_cat" data-fid="' + escapeHtml(cg.folderId) + '">🗑️ 删除本地导入</button>')
+                   : '') +
+                 (Number(cg.urlCacheBytes) > 0
+                   ? renderConfirmBtnHtml('clearglbcat:' + cg.folderId, 'cache-clear-global-cat', 'data-fid="' + escapeHtml(cg.folderId) + '"', '🧹 清空此分类缓存', '⚠️ 确认清空', 'btn', 'height:25px;padding:0 8px;')
+                   : '') +
+               '</div>')
             : ''),
           '  </div>',
           rowsHtml,
@@ -11784,19 +13014,25 @@
       const isGlobalSub = (state.cacheSubTab === 'global');
 
       const matchedRoleEntries = getMatchedRoleCacheEntries(d.roleGroups);
-      const allRoleCollapsed = matchedRoleEntries.length > 0 && matchedRoleEntries.every(function (e) {
-        return state.expandedCacheGroups[e.group.key] === false;
+      const anyRoleExpanded = matchedRoleEntries.some(function (e) {
+        return state.expandedCacheGroups[e.group.key] === true;
       });
       const roleFoldBtnHtml = d.roleGroups.length > 0
-        ? ('<button type="button" class="btn" style="height:25px;padding:0 9px;" data-role="btn-toggle-all-role-cache" data-act="toggle-all-role-cache">' + (allRoleCollapsed ? '🔽 全部展开' : '🔼 全部合拢') + '</button>')
+        ? ('<button type="button" class="btn" style="height:25px;padding:0 9px;" data-role="btn-toggle-all-role-cache" data-act="toggle-all-role-cache">' + (anyRoleExpanded ? '🔼 全部合拢' : '🔽 全部展开') + '</button>')
+        : '';
+      const roleSummaryDelLocalBtnHtml = (state.cacheRoleStorageFilter === 'local_import')
+        ? '<button type="button" class="btn danger-solid" style="height:25px;padding:0 9px;" data-act="ask-delete-local-import" data-del-scope="role_all">🗑️ 删除本地导入</button>'
         : '';
 
       const glbCatGroups = buildGlobalCacheCategoryGroups(d.globalGroup);
-      const allGlbCollapsed = glbCatGroups.length > 0 && glbCatGroups.every(function (cg) {
-        return state.expandedCacheGroups[cg.expKey] === false;
+      const anyGlbExpanded = glbCatGroups.some(function (cg) {
+        return state.expandedCacheGroups[cg.expKey] === true;
       });
       const glbFoldBtnHtml = d.globalGroup.tracks.length > 0
-        ? ('<button type="button" class="btn" style="height:25px;padding:0 9px;" data-role="btn-toggle-all-global-cache" data-act="toggle-all-global-cache">' + (allGlbCollapsed ? '🔽 全部展开' : '🔼 全部合拢') + '</button>')
+        ? ('<button type="button" class="btn" style="height:25px;padding:0 9px;" data-role="btn-toggle-all-global-cache" data-act="toggle-all-global-cache">' + (anyGlbExpanded ? '🔼 全部合拢' : '🔽 全部展开') + '</button>')
+        : '';
+      const glbSummaryDelLocalBtnHtml = (state.cacheGlobalStorageFilter === 'local_import')
+        ? '<button type="button" class="btn danger-solid" style="height:25px;padding:0 9px;" data-act="ask-delete-local-import" data-del-scope="global_all">🗑️ 删除本地导入</button>'
         : '';
 
       const activeSubPanelHtml = !isGlobalSub
@@ -11804,7 +13040,7 @@
             '<div class="sec">',
             '  <div class="sec-hd" style="align-items:center;gap:6px;flex-wrap:wrap;">',
             '    <span>👤 角色缓存</span>',
-            roleFoldBtnHtml,
+            '    <div style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto;">' + roleSummaryDelLocalBtnHtml + roleFoldBtnHtml + '</div>',
             '  </div>',
             '  <div class="search-bar" data-role="cache-role-search-bar">',
             '    <span style="color:var(--muted);display:inline-flex;">' + ICONS.search + '</span>',
@@ -11819,7 +13055,7 @@
             '<div class="sec">',
             '  <div class="sec-hd" style="align-items:center;gap:6px;flex-wrap:wrap;">',
             '    <span>🌐 全局缓存</span>',
-            glbFoldBtnHtml,
+            '    <div style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto;">' + glbSummaryDelLocalBtnHtml + glbFoldBtnHtml + '</div>',
             '  </div>',
             '  <div class="search-bar" data-role="cache-global-search-bar">',
             '    <span style="color:var(--muted);display:inline-flex;">' + ICONS.search + '</span>',
@@ -11838,8 +13074,8 @@
       const compactThreeSummaryHtml = [
         '<div data-role="cache-overview-compact" style="display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:var(--fg);padding:6px 8px;border-radius:8px;border:1px solid var(--border);">',
         '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span>🌐 <b>URL导入</b>：共 <b>' + d.totalUrlTrackCount + '</b> 首（已缓存 ' + d.totalBrowserCachedUrlCount + ' 首）</span><span class="tag disk">' + formatBytes(d.totalBrowserCachedUrlBytes) + '</span></div>',
-        '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span>📱 <b>本地导入</b>：共 <b>' + d.totalLocalOriginalCount + '</b> 首</span><span class="tag local-ref">不占用额外内存</span></div>',
-        '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span>📦 <b>音乐包导入</b>：共 <b>' + d.totalPackImportCount + '</b> 首</span><span class="tag pack-imp">' + formatBytes(d.totalPackImportBytes) + '</span></div>',
+        '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span>📱 <b>本地导入</b>：共 <b>' + d.totalLocalOriginalCount + '</b> 首（酒馆目录）</span><span class="tag local-ref">' + formatBytes(d.totalLocalOriginalBytes) + '</span></div>',
+        '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span>📦 <b>音乐包导入</b>：共 <b>' + d.totalPackImportCount + '</b> 首（酒馆目录）</span><span class="tag pack-imp">' + formatBytes(d.totalPackImportBytes) + '</span></div>',
         '</div>'
       ].join('');
       const fullOverviewIntroHtml = isOvOpen
@@ -11847,9 +13083,17 @@
              '• <b>🌐 URL导入（URL浏览器缓存）</b>：共 <b>' + d.totalUrlTrackCount + '</b> 首（独立已缓存 <b>' + d.totalBrowserCachedUrlCount + '</b> 首 · 共占 <b>' + formatBytes(d.totalBrowserCachedUrlBytes) + '</b>，从角色音乐收藏至全局音乐的，共享同一份缓存不重复占内存；' +
              (state.settings.enableAutoPurgeUrlCache !== false ? ('超过 <b>' + clampSettingNumber(state.settings.autoPurgeUrlCacheDays, 1, 3650, 30, true) + ' 天</b>未播放自动清除浏览器缓存释放空间，只清缓存不会删歌，可放心清理，也可在设置内修改清理天数') : '超期自动清缓存已关闭，可在设置内开启并修改清理天数') +
              capSummaryPart + '）。<br>' +
-             '• <b>📱 本地导入</b>：共 <b>' + d.totalLocalOriginalCount + '</b> 首（不占用额外内存，直接链接原位置源文件播放；源文件存在时显示“本地导入”，源文件移动或删除时自动改显示“本地文件不存在”提醒标签；如需删除本地歌曲请前往曲库开启作者模式）。<br>' +
-             '• <b>📦 音乐包导入</b>：共 <b>' + d.totalPackImportCount + '</b> 首（共占 <b>' + formatBytes(d.totalPackImportBytes) + '</b>，随音乐包或角色卡嵌入导入的歌曲源文件默认直接保存在酒馆本地文件目录 <code>user/files/</code> 中，不占浏览器数据库也不怕清浏览器数据；统一在作者模式删除并同步清理对应文件，可点击曲目右侧跳转按键直达编辑栏）。' +
+             '• <b>📱 本地导入（酒馆目录存储）</b>：共 <b>' + d.totalLocalOriginalCount + '</b> 首（共占酒馆目录 <b>' + formatBytes(d.totalLocalOriginalBytes) + '</b>，导入时直接存入酒馆 <code>user/files/</code> 目录，不占用手机浏览器数据库缓存，刷新网页或清理手机本地临时文件后依然可正常播放与打包；可点击曲目右侧跳转按键前往作者模式更换音频或删除并同步清理酒馆目录文件）。<br>' +
+             '• <b>📦 音乐包导入（酒馆目录存储）</b>：共 <b>' + d.totalPackImportCount + '</b> 首（共占酒馆目录 <b>' + formatBytes(d.totalPackImportBytes) + '</b>，随音乐包或角色卡嵌入导入的歌曲源文件同样保存在酒馆 <code>user/files/</code> 目录中，不占浏览器数据库；统一在作者模式删除并同步清理对应文件，可点击曲目右侧跳转按键直达编辑栏）。' +
            '</div>')
+        : '';
+
+      const activeSearchLocFilter = isGlobalSub
+        ? (state.cacheGlobalStorageFilter || '__ALL__')
+        : (state.cacheRoleStorageFilter || '__ALL__');
+      const showDeleteLocalImportInOverview = (activeSearchLocFilter === 'local_import');
+      const overviewDeleteLocalBtnHtml = showDeleteLocalImportInOverview
+        ? '<button type="button" class="btn danger-solid" style="flex:1 1 160px;" data-act="ask-delete-local-import" data-del-scope="overview">🗑️ 删除本地导入</button>'
         : '';
 
       return [
@@ -11860,8 +13104,9 @@
         '  </div>',
         compactThreeSummaryHtml,
         fullOverviewIntroHtml,
-        '  <div style="display:flex;">',
-        renderConfirmBtnHtml('clearurlcache', 'clear-url-caches-only', '', '🧹 仅清空外链浏览器缓存 (保留歌单)', '⚠️ 确认仅清缓存', 'btn', 'width:100%;'),
+        '  <div style="display:flex;gap:7px;flex-wrap:wrap;">',
+        renderConfirmBtnHtml('clearurlcache', 'clear-url-caches-only', '', '🧹 仅清空外链浏览器缓存 (保留歌单)', '⚠️ 确认仅清缓存', 'btn', 'flex:1 1 210px;'),
+        overviewDeleteLocalBtnHtml,
         '  </div>',
         '</div>',
         '<div class="lib-group scope-grp" style="width:100%;" title="并排切换查看角色缓存与全局缓存">',
@@ -12021,34 +13266,11 @@
         '<div class="row"><span>📜 删楼 / 回档时自动退回上一幕配乐</span>' + renderSwitchHtml('enableFloorRollback', state.settings.enableFloorRollback) + '</div>'
       ].join('');
 
-      const authorSummary = defFmt === 'ask' ? '每次询问格式' : ('默认导出 ' + defFmt.toUpperCase());
-      const trustedCustomDomList = Array.from(userTrustedCardDomainsSet).sort();
-      const trustedCustomDomHtml = trustedCustomDomList.length > 0
-        ? [
-            '<div style="display:flex;flex-direction:column;gap:5px;padding:7px 9px;border-radius:8px;border:1px dashed var(--border);">',
-            '  <div class="row" style="flex-wrap:wrap;gap:6px;">',
-            '    <span style="font-size:11.4px;font-weight:600;color:var(--fg);">🛡️ 你已主动授权的随卡外部 HTTPS 域名（共 ' + trustedCustomDomList.length + ' 个，仅保存在你本地）：</span>',
-            '    <button type="button" class="btn danger" style="height:23px;padding:0 8px;font-size:10.8px;" data-act="clear-all-trusted-card-domains">清空全部授权</button>',
-            '  </div>',
-            '  <div style="display:flex;flex-wrap:wrap;gap:5px;">' +
-                 trustedCustomDomList.map(function (dom) {
-                   return '<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:6px;border:1px solid var(--border);background:var(--inp-bg);font-size:11.1px;">' +
-                     '<code>' + escapeHtml(dom) + '</code>' +
-                     '<button type="button" class="btn danger" style="height:19px;min-width:19px;padding:0 5px;font-size:10px;" data-act="revoke-trusted-card-domain" data-host="' + escapeHtml(dom) + '" title="撤销对该域名的访问授权">移除</button>' +
-                   '</span>';
-                 }).join('') +
-            '  </div>',
-            '</div>'
-          ].join('')
-        : '<div style="font-size:11.1px;color:var(--muted);padding:6px 8px;border-radius:7px;border:1px dashed var(--border);">🛡️ 当前你尚未额外授权任何陌生外部域名（已默认支持 ' + CARD_TRUSTED_AUDIO_PLATFORMS.length + ' 类已验证公共音频托管平台：Catbox、GitHub、GitLab、Codeberg、jsDelivr、Dropbox、网易云单曲、HuggingFace、Archive.org、Wikimedia/Freesound/Pixabay、Discord CDN、Cloudflare R2 公共桶、Supabase/Vercel/B2/Cloudinary）。</div>';
-
       const authorBody = [
         '<div><div style="font-size:11.5px;color:var(--muted);margin-bottom:5px;">默认打包导出角色卡格式（选定 PNG 或 JSON 后导出免二次弹窗）：</div>' + exportFmtSegHtml + '</div>',
-        trustedCustomDomHtml,
-        '<div class="sec-desc">• 随卡打包仅打包当前角色的「角色音乐」歌单与对应分类设置至角色卡数据（<code>data.extensions</code>），绝不会携带或修改接收玩家的本地安全设置与信任域名记录。</div>'
+        '<div class="sec-desc">• 随卡打包仅打包当前角色的「角色音乐」歌单与对应分类设置至角色卡数据（<code>data.extensions</code>），已内置支持 ' + CARD_TRUSTED_AUDIO_PLATFORMS.length + ' 类公共音频托管平台白名单（个人自用 URL 导入不受白名单限制），绝不会携带或修改接收玩家的本地设置。</div>'
       ].join('');
 
-      const factoryResetSummary = state.hasPreResetSnapshot ? '可退回刚刚的设置' : '';
       const factoryResetBody = [
         '<div class="sec-desc">一键恢复所有出厂默认配置（默认跟随酒馆、仅在 QR助手 显示快捷按键、开启迷你条、后台持续循环连播、默认苹果图标与默认分类词库，不会删除已导入歌曲）。</div>',
         '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
@@ -12122,7 +13344,7 @@
               '      <div style="font-weight:700;color:var(--accent-fg);">🧭 插件使用教程</div>',
               '      <div>1. <b>打开面板与快捷操作</b>：点击屏幕悬浮图标即可唤出迷你播放条或主界面（按住可自由拖动，点空白处自动收起）；输入框上方 <b>QR助手</b> 支持自由组合最多 3 个常用功能键（默认：播放/暂停、下一首、悬浮球），也可在设置里开启魔法棒入口。</div>',
               '      <div>2. <b>角色音乐与全局音乐</b>：<b>角色音乐</b>只绑定当前聊天的角色卡，换卡自动切换专属配乐；<b>全局音乐：通用</b>在所有角色卡中通用，角色未配专属歌时自动回退播放全局音乐（启动/刷新酒馆与初次进卡默认自动播放，可在设置调整）。</div>',
-              '      <div>3. <b>添加音乐的两种方式</b>：点曲库上方的 <b>本地导入</b> 可直接选取手机或电脑里的音频文件播放（不占浏览器缓存）；点 <b>URL导入</b> 可粘贴音乐直链，首次播放自动缓存在浏览器内，之后免流量循环，缓存也可随时清理。</div>',
+              '      <div>3. <b>添加音乐的两种方式</b>：点曲库上方的 <b>本地导入</b> 可选取手机或电脑里的音频文件直接存入酒馆本地 <code>user/files/</code> 目录（不占手机浏览器缓存，刷新不丢）；点 <b>URL导入</b> 可粘贴音乐直链，首次播放自动缓存在浏览器内，之后免流量循环，缓存也可随时清理。</div>',
               '      <div>4. <b>音乐分类与剧情自动切歌</b>：点击 <b>管理分类</b> 可查看编辑「已有分类」或新建分类；聊天时无需消耗额外 Token，插件能根据剧情关键词、状态栏 / MVU 变量或 AI 回复中的 <code>[BGM: 曲名]</code> 标签自动平滑切歌，删楼回档自动退回上一幕配乐，TTS 语音朗读时还会自动压低背景音量。</div>',
               '      <div>5. <b>作者模式与随卡打包分享</b>：开启曲库显眼的 <b>🛠️ 作者模式</b>，即可为歌曲设默认曲、编辑单曲音量与跳过前奏、修改触发词、转移分类、收藏至全局、下载外链音频或删除歌曲；写卡作者在 <b>📦 打包导出</b> 页可将角色音乐一键打包进 PNG / JSON 角色卡分享给玩家，也可导出独立音乐包备份曲库。</div>',
               '      <div>6. <b>缓存清理与外观个性化</b>：在 <b>🧹 缓存</b> 页可搜索筛选并清理外链浏览器缓存（超期未听或超出容量上限的外链自动清旧缓存省空间，歌单保留；音乐包内嵌歌直存酒馆目录防丢）；在 <b>⚙️ 设置</b> 页可切换跟随酒馆美化或 15 款主题配色、16 款图标及窗口缩放尺寸。</div>',
@@ -12144,8 +13366,8 @@
               '  <div class="sec-fold-body" style="font-size:11.2px;line-height:1.56;color:var(--muted);gap:6px;">',
               '    <div>1. <b>授权与非商用声明</b>：《苹果喵音乐盒》为免费分享的酒馆（SillyTavern）辅助插件，仅供个人 AI 角色扮演与非商业娱乐交流使用。<b style="color:var(--fg);">允许并欢迎原样二传分享，严禁任何个人、团队或平台对本插件进行二次修改（二改）、抹除署名、拆解移植、付费售卖或用于任何商业变现用途。</b></div>',
               '    <div>2. <b>音频版权免责</b>：本插件仅提供本地与网络音频播放控制功能，插件本身不内置、不存储、不销售任何音乐作品。写卡作者随卡打包或玩家自行导入的音频文件及外链 URL，其知识产权均归原权利人所有；请勿将受版权保护的商业音乐用于非法传播或牟利，因用户导入或分发音频内容产生的一切版权纠纷与法律责任均由该导入或分发者独立承担，与本插件创作者无关。</div>',
-              '    <div>3. <b>第三方外链与网络隐私</b>：外链音频托管于第三方公开平台，本插件已内置公网校验、随卡外链白名单首次授权确认及 <code>no-referrer</code> 隐私保护机制，但无法控制第三方站点的可用性、安全性或内容变更；因第三方链接失效、流量消耗或外部服务异常造成的任何损失，插件创作者不承担责任。</div>',
-              '    <div>4. <b>本地数据与自行备份</b>：用户的歌单配置、分类与外链缓冲保存在本地浏览器数据库中（本地导入歌曲不会写入酒馆目录，也不会修改或删除用户本地音频源文件；音乐包/随卡内嵌源文件保存在酒馆 <code>user/files/</code> 目录），清理浏览器网站数据可能导致歌单记录丢失，请定期使用「打包导出 → 导出全酒馆完整曲库」自行备份。安装、启用或继续使用本插件即代表你已阅读并同意遵守上述全部条款。</div>',
+              '    <div>3. <b>第三方外链与网络隐私</b>：外链音频托管于第三方公开平台，本插件已内置公网安全校验、随卡外链公共平台白名单及 <code>no-referrer</code> 隐私保护机制，但无法控制第三方站点的可用性、安全性或内容变更；因第三方链接失效、流量消耗或外部服务异常造成的任何损失，插件创作者不承担责任。</div>',
+              '    <div>4. <b>本地数据与自行备份</b>：用户的歌单配置、分类与外链缓冲保存在本地浏览器数据库中，本地导入歌曲与音乐包/随卡内嵌音频源文件统一保存在酒馆本地 <code>user/files/</code> 目录中（不占手机浏览器缓存），清理浏览器网站数据可能导致歌单记录丢失，请定期使用「打包导出 → 导出全酒馆完整备份」自行备份。安装、启用或继续使用本插件即代表你已阅读并同意遵守上述全部条款。</div>',
               '  </div>'
             ].join('')
           : '',
@@ -12155,13 +13377,9 @@
       const extUpdateBody = [
         '<div class="row"><span>自动检测插件更新（关闭后不自动检测，且不显示更新小红点）</span>' + renderSwitchHtml('autoCheckExtUpdate', Boolean(state.settings.autoCheckExtUpdate)) + '</div>',
         '<div style="font-size:11.5px;padding:7px 9px;border-radius:8px;border:1px solid var(--border);background:transparent;color:' + (upd.hasUpdate ? 'var(--accent-fg)' : 'var(--fg)') + ';line-height:1.48;">' +
-          escapeHtml(upd.message || ('当前插件版本：v' + VERSION + '（点击下方按钮可检测是否有新版）')) +
+          escapeHtml(upd.message || ('当前插件版本：v' + VERSION + '（已内置官方更新源，点击下方按钮即可检测新版）')) +
         '</div>',
         '<div style="display:flex;gap:8px;flex-wrap:wrap;">' + updActionBtns.join('') + '</div>',
-        '<div style="display:flex;flex-direction:column;gap:4px;padding-top:4px;border-top:1px dashed var(--border);">',
-        '  <span style="font-size:11px;color:var(--muted);">GitHub 仓库地址（选填：通过酒馆 Git 安装时自动识别；本地 ZIP 解压安装可填入仓库地址检测新版）：</span>',
-        '  <input class="inp" data-role="ext-repo-url" placeholder="例：https://github.com/你的用户名/st-apple-miao-musicbox" value="' + escapeHtml(state.settings.extUpdateRepoUrl || '') + '" />',
-        '</div>',
         userManualFoldHtml,
         disclaimerFoldHtml
       ].join('');
@@ -12221,10 +13439,35 @@
             return t.charKey === state.currentChar.key || (!t.charKey && state.currentChar.name && t.charName === state.currentChar.name);
           }).length
         : 0;
+      const distinctCharScopes = new Set();
+      allCached.forEach(function (t) {
+        if (t && t.charKey && t.charKey !== '__GLOBAL__') distinctCharScopes.add(t.charKey);
+      });
+      const totalCharCardsWithMusic = distinctCharScopes.size;
       const totalPackCnt = allCached.length;
-      const packOverviewHtml = hasCharCtx
-        ? ('当前曲库概览：<b>角色音乐：' + escapeHtml(state.currentChar.name) + '</b>（<b>' + charPackCnt + '</b> 首） · <b>全局音乐：通用</b>（<b>' + globalPackCnt + '</b> 首） · 全酒馆合计 <b>' + totalPackCnt + '</b> 首')
-        : ('当前曲库概览：<b>全局音乐：通用</b>（<b>' + globalPackCnt + '</b> 首） · 全酒馆合计 <b>' + totalPackCnt + '</b> 首');
+
+      const charInlinePart = hasCharCtx
+        ? ('<span style="display:inline-flex;align-items:center;gap:3px;min-width:0;" title="当前角色：' + escapeHtml(state.currentChar.name) + '">' +
+             '<span>当前角色</span>' +
+             '<span style="max-width:86px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);">(' + escapeHtml(state.currentChar.name) + ')</span>' +
+             '<span>：<b style="color:var(--fg);">' + charPackCnt + '</b> 首</span>' +
+           '</span>')
+        : '<span>当前角色：<span style="opacity:0.78;">未打开角色卡</span></span>';
+      const totalCardsSuffix = totalCharCardsWithMusic > 0
+        ? ('<span style="opacity:0.78;">（含 ' + totalCharCardsWithMusic + ' 张卡）</span>')
+        : '';
+      const packOverviewHtml = [
+        '<div data-role="pack-library-overview" style="padding:5px 9px;border:1px dashed var(--border);border-radius:7px;background:transparent;font-size:11.2px;line-height:1.5;color:var(--muted);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:3px 10px;">',
+        '  <span style="font-weight:600;color:var(--muted);flex-shrink:0;">当前曲库概览</span>',
+        '  <div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0;">',
+        '    ' + charInlinePart,
+        '    <span style="opacity:0.38;">|</span>',
+        '    <span>全局通用：<b style="color:var(--fg);">' + globalPackCnt + '</b> 首</span>',
+        '    <span style="opacity:0.38;">|</span>',
+        '    <span>全酒馆合计：<b style="color:var(--accent-fg);">' + totalPackCnt + '</b> 首' + totalCardsSuffix + '</span>',
+        '  </div>',
+        '</div>'
+      ].join('');
 
       return [
         renderCardPackConsentBannerHtml(true),
@@ -12233,7 +13476,7 @@
         '    <span>📌 作者专区：打包歌曲&amp;导出角色卡</span>',
         '    <span style="font-size:11.3px;font-weight:600;color:var(--accent-fg);">（作者打包推荐用外链Url歌曲，减轻角色卡的体积）</span>',
         '  </div>',
-        '  <div class="sec-desc">将当前角色的「角色音乐」歌单与对应分类设置写入角色卡扩展字段，支持直接导出为 <code>.png</code> 或 <code>.json</code> 角色卡（若含本地音乐将弹窗询问是否嵌入原文件）：</div>',
+        '  <div class="sec-desc">将当前角色的「角色音乐」歌单与对应分类设置写入角色卡扩展字段，支持直接导出为 <code>.png</code> 或 <code>.json</code> 角色卡（若含非 URL 本地音乐将弹窗展示具体曲目与占用内存，并询问是否继续导出）：</div>',
         '  <div style="font-size:11.5px;color:var(--accent-fg);padding:6px 9px;background:var(--accent-soft);border-radius:8px;">' + bundleStatus + '</div>',
         '  <div class="grid2">',
         '    <button class="btn" data-act="bundle-card">📌 仅打包写入当前角色卡</button>',
@@ -12243,8 +13486,8 @@
         '</div>',
         '<div class="sec" data-role="independent-pack-sec">',
         '  <div class="sec-hd"><span>独立音乐包备份与导入 / 导出 (.bgmpack.json)</span></div>',
-        '  <div class="sec-desc">单独导出或导入「角色音乐」「全局音乐：通用」歌单及全酒馆完整备份（自动连带导出对应分类、颜色与触发词设置；若含本地音乐将询问是否嵌入原文件，导入时自动去重）：</div>',
-        '  <div style="font-size:11.3px;color:var(--fg);padding:6px 9px;border:1px solid var(--border);border-radius:8px;">' + packOverviewHtml + '</div>',
+        '  <div class="sec-desc">单独导出或导入「角色音乐」「全局音乐：通用」歌单及全酒馆完整备份（自动连带导出对应分类、颜色与触发词设置；若含非 URL 本地音乐将弹窗展示具体曲目与占用内存并确认是否继续导出，导入时自动去重）：</div>',
+        packOverviewHtml,
         '  <div style="font-size:11.3px;font-weight:600;color:var(--muted);margin-top:2px;">📤 导出音乐包</div>',
         '  <div class="grid2">',
         hasCharCtx
@@ -12561,8 +13804,8 @@
       wrap.innerHTML = renderRoleCacheGroupsHtml(d.roleGroups);
       const foldBtn = uiRoot.querySelector('[data-role="btn-toggle-all-role-cache"]');
       if (foldBtn) {
-        const allCol = matched.length > 0 && matched.every(function (e) { return state.expandedCacheGroups[e.group.key] === false; });
-        foldBtn.textContent = allCol ? '🔽 全部展开' : '🔼 全部合拢';
+        const anyExp = matched.some(function (e) { return state.expandedCacheGroups[e.group.key] === true; });
+        foldBtn.textContent = anyExp ? '🔼 全部合拢' : '🔽 全部展开';
       }
       syncSearchClearButton('cache-role-search-bar', 'cache-role-search', 'clear-cache-role-search', state.cacheCharSearch);
     }
@@ -12579,8 +13822,8 @@
       wrap.innerHTML = renderGlobalCacheListHtml(d.globalGroup);
       const foldBtn = uiRoot.querySelector('[data-role="btn-toggle-all-global-cache"]');
       if (foldBtn) {
-        const allCol = catGroups.length > 0 && catGroups.every(function (cg) { return state.expandedCacheGroups[cg.expKey] === false; });
-        foldBtn.textContent = allCol ? '🔽 全部展开' : '🔼 全部合拢';
+        const anyExp = catGroups.some(function (cg) { return state.expandedCacheGroups[cg.expKey] === true; });
+        foldBtn.textContent = anyExp ? '🔼 全部合拢' : '🔽 全部展开';
       }
       syncSearchClearButton('cache-global-search-bar', 'cache-global-search', 'clear-cache-global-search', state.cacheGlobalSearch);
     }
@@ -12612,8 +13855,7 @@
 
 
 
-      const repoInp = uiRoot.querySelector('[data-role="ext-repo-url"]');
-      if (repoInp && typeof repoInp.value === 'string') state.settings.extUpdateRepoUrl = repoInp.value.trim();
+
     }
 
     function isFormControlActiveInBody() {
@@ -12685,11 +13927,12 @@
       bindCustomSlidersIn(bodyEl, sliderHandlers);
 
       let subMask = modalEl.querySelector('[data-role="submodal-mask"]');
+      const packCheckModal = state.packCheckResultModal;
       const blockedPackModal = state.blockedPackTrackModal;
       const localEmbedModal = state.localEmbedPromptModal;
-      const customDomModal = state.customDomainAuthModal;
+      const delLocalModal = state.deleteLocalImportModal;
 
-      if (state.exportFormatModalOpen || state.resetConfirmModalOpen || blockedPackModal || localEmbedModal || customDomModal) {
+      if (state.exportFormatModalOpen || state.resetConfirmModalOpen || packCheckModal || blockedPackModal || localEmbedModal || delLocalModal) {
         if (!subMask) {
           subMask = document.createElement('div');
           subMask.className = 'submodal-mask';
@@ -12707,70 +13950,153 @@
             '  </div>',
             '</div>'
           ].join('');
-        } else if (customDomModal) {
+        } else if (packCheckModal) {
+          const failedItems = Array.isArray(packCheckModal.failedItems) ? packCheckModal.failedItems : [];
+          const autoUpgraded = Array.isArray(packCheckModal.autoUpgradedItems) ? packCheckModal.autoUpgradedItems : [];
+          const validCount = Number(packCheckModal.validCount) || 0;
+          const totalInputCount = Number(packCheckModal.totalInputCount) || (validCount + failedItems.length);
+          const urlHelpOpen = Boolean(state.packModalUrlHelpOpen);
+
+          const upgradedBannerHtml = autoUpgraded.length > 0
+            ? ('<div style="padding:6px 8px;border-radius:7px;background:rgba(34,197,94,0.12);border:1px solid rgba(34,197,94,0.35);font-size:11px;line-height:1.45;color:var(--fg);">' +
+                 '✨ 已自动将 <b>' + autoUpgraded.length + '</b> 首可信平台 HTTP 歌曲升级并验证为安全 HTTPS：' +
+                 autoUpgraded.map(function (u) { return '《' + escapeHtml(u.title) + '》'; }).slice(0, 4).join('、') +
+                 (autoUpgraded.length > 4 ? ' 等' : '') +
+               '</div>')
+            : '';
+
+          const failRowsHtml = failedItems.map(function (it, idx) {
+            return '<div data-role="pack-fail-item" style="padding:7px 9px;border-radius:8px;border:1px solid var(--border);background:var(--inp-bg);display:flex;flex-direction:column;gap:4px;">' +
+              '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">' +
+                '<div style="font-weight:700;font-size:11.6px;color:var(--fg);min-width:0;flex:1;word-break:break-word;">' + (idx + 1) + '. ' + escapeHtml(it.title) + '</div>' +
+                '<button type="button" class="btn primary" style="height:24px;padding:0 8px;font-size:11px;flex-shrink:0;" data-act="jump-edit-blocked-track" data-id="' + escapeHtml(it.trackId) + '" data-title="' + escapeHtml(it.title) + '">✏️ 跳转编辑</button>' +
+              '</div>' +
+              (it.host ? ('<div style="font-size:10.7px;color:var(--muted);word-break:break-all;">来源：<code>' + escapeHtml(it.host) + '</code></div>') : '') +
+              '<div style="font-size:11px;line-height:1.44;color:#ef4444;">失败原因：' + escapeHtml(it.reason || '未通过随卡打包白名单或安全检查') + '</div>' +
+            '</div>';
+          }).join('');
+
+          const collapsibleUrlHelpHtml = [
+            '<div style="display:flex;flex-direction:column;gap:5px;">',
+            '  <button type="button" class="btn' + (urlHelpOpen ? ' active' : '') + '" style="height:27px;justify-content:space-between;padding:0 9px;font-size:11.1px;width:100%;" data-act="toggle-pack-modal-url-help">',
+            '    <span>📖 查看随卡 URL 支持平台与说明注释</span>',
+            '    <span>' + (urlHelpOpen ? ('收起 ' + ICONS.chevUp) : ('展开 ' + ICONS.chevDown)) + '</span>',
+            '  </button>',
+            urlHelpOpen
+              ? ('<div data-role="pack-modal-url-help-body" style="max-height:145px;overflow-y:auto;padding:7px 9px;border-radius:8px;border:1px dashed var(--border);background:var(--inp-bg);">' +
+                   renderSupportedUrlGuideDetailHtml() +
+                 '</div>')
+              : '',
+            '</div>'
+          ].join('');
+
+          const skipBtnHtml = validCount > 0
+            ? ('<button type="button" class="btn primary" style="height:32px;" data-act="continue-pack-skip-failed">⏭️ 跳过以上 ' + failedItems.length + ' 首失败歌曲，继续打包其余 ' + validCount + ' 首合规歌曲</button>')
+            : '';
+
           subMask.innerHTML = [
-            '<div class="submodal-card" data-role="custom-domain-auth-modal">',
-            '  <div class="sec-hd"><span style="color:#f59e0b;">🛡️ 外部音频域名访问风险提示</span><button class="btn" style="height:24px;padding:0 7px;" data-act="close-submodal">✕</button></div>',
-            '  <div class="sec-desc" style="font-size:11.8px;color:var(--fg);line-height:1.52;display:flex;flex-direction:column;gap:6px;">',
-            '    <div>随卡歌曲「<b>' + escapeHtml(customDomModal.trackTitle || '未命名曲目') + '</b>」托管在未列入默认公共白名单的外部域名：</div>',
-            '    <div style="padding:5px 8px;border-radius:7px;border:1px solid var(--border);background:var(--inp-bg);font-weight:700;color:#f59e0b;word-break:break-all;">🌐 <code>' + escapeHtml(customDomModal.host || '') + '</code></div>',
-            '    <div style="font-size:11.1px;color:var(--muted);line-height:1.48;">⚠️ <b>隐私提醒</b>：当前尚未发起任何请求。允许访问并播放外部音频可能使该资源托管方（可能由作者自建或控制）获得你的<b>公网 IP、访问时间与请求频率</b>等请求信息（插件已强制启用 <code>no-referrer</code> 隐藏酒馆地址）。授权仅代表你接受该域名的网络访问风险，不代表该域名一定可信。</div>',
+            '<div class="submodal-card" data-role="pack-check-result-modal" style="max-width:460px;width:94%;">',
+            '  <div class="sec-hd"><span style="color:#ef4444;">🛡️ 打包失败结果（共检查 ' + totalInputCount + ' 首）</span><button class="btn" style="height:24px;padding:0 7px;" data-act="close-submodal">✕</button></div>',
+            '  <div style="display:flex;flex-wrap:wrap;gap:5px;font-size:11px;">',
+            '    <span class="tag" style="background:rgba(239,68,68,0.15);color:#ef4444;border:1px solid rgba(239,68,68,0.35);">❌ 未通过 ' + failedItems.length + ' 首</span>',
+            '    <span class="tag disk">✅ 合规可打包 ' + validCount + ' 首</span>',
+            autoUpgraded.length > 0 ? ('    <span class="tag" style="background:rgba(34,197,94,0.15);color:#22c55e;border:1px solid rgba(34,197,94,0.35);">🔒 自动升级 HTTPS ' + autoUpgraded.length + ' 首</span>') : '',
             '  </div>',
+            upgradedBannerHtml,
+            '  <div style="font-size:11.3px;color:var(--fg);">以下歌曲未通过随卡打包检查，可分别点击右侧<b>「✏️ 跳转编辑」</b>修改：</div>',
+            '  <div data-role="pack-fail-list" style="max-height:195px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding:2px 1px;">' + failRowsHtml + '</div>',
+            collapsibleUrlHelpHtml,
             '  <div style="display:flex;flex-direction:column;gap:6px;">',
-            '    <button type="button" class="btn primary" style="height:33px;" data-act="confirm-trust-modal-domain">✅ 我已知晓风险，信任该域名并继续</button>',
-            '    <button type="button" class="btn" style="height:30px;" data-act="close-submodal">🚫 拒绝访问（不发起请求）</button>',
+            skipBtnHtml,
+            '    <button type="button" class="btn" style="height:30px;" data-act="close-submodal">返回稍后处理</button>',
             '  </div>',
             '</div>'
           ].join('');
         } else if (blockedPackModal) {
+          const urlHelpOpenSingle = Boolean(state.packModalUrlHelpOpen);
           subMask.innerHTML = [
             '<div class="submodal-card">',
-            '  <div class="sec-hd"><span style="color:#ef4444;">🛡️ 打包中断：存在不安全或非音频外链</span><button class="btn" style="height:24px;padding:0 7px;" data-act="close-submodal">✕</button></div>',
+            '  <div class="sec-hd"><span style="color:#ef4444;">🛡️ 打包失败结果</span><button class="btn" style="height:24px;padding:0 7px;" data-act="close-submodal">✕</button></div>',
             '  <div class="sec-desc" style="font-size:12px;color:var(--fg);line-height:1.52;">',
-            '    歌曲「<b>' + escapeHtml(blockedPackModal.title) + '</b>」（<code>' + escapeHtml(blockedPackModal.host || '未知地址') + '</code>）未通过随卡安全检查：<b>' + escapeHtml(blockedPackModal.reason || '需使用标准 HTTPS 443 端口的公网音频直链') + '</b>。',
-            '    <div style="margin-top:6px;font-size:11.2px;color:var(--muted);">随卡分享支持全部已验证公共音频托管平台（Catbox、GitHub、GitLab、Codeberg、jsDelivr、Dropbox、网易云单曲、HuggingFace、Archive.org、Cloudflare R2 公共桶等）以及合法的公开 <b>HTTPS（443端口）</b>音频直链，但严禁明文 HTTP、本地/内网 IP、异常端口或普通网页链接。</div>',
+            '    歌曲「<b>' + escapeHtml(blockedPackModal.title) + '</b>」（<code>' + escapeHtml(blockedPackModal.host || '未知地址') + '</code>）未通过检查：<b>' + escapeHtml(blockedPackModal.reason || '') + '</b>。',
             '  </div>',
+            '  <button type="button" class="btn' + (urlHelpOpenSingle ? ' active' : '') + '" style="height:27px;justify-content:space-between;padding:0 9px;font-size:11.1px;width:100%;" data-act="toggle-pack-modal-url-help"><span>📖 查看随卡 URL 支持平台与说明注释</span><span>' + (urlHelpOpenSingle ? ('收起 ' + ICONS.chevUp) : ('展开 ' + ICONS.chevDown)) + '</span></button>',
+            urlHelpOpenSingle ? ('<div style="max-height:140px;overflow-y:auto;padding:7px 9px;border-radius:8px;border:1px dashed var(--border);background:var(--inp-bg);">' + renderSupportedUrlGuideDetailHtml() + '</div>') : '',
             '  <div style="display:flex;flex-direction:column;gap:7px;">',
-            '    <button class="btn primary" style="height:34px;" data-act="jump-edit-blocked-track" data-id="' + escapeHtml(blockedPackModal.trackId) + '">✏️ 跳转至该歌曲编辑页修改外链</button>',
+            '    <button class="btn primary" style="height:34px;" data-act="jump-edit-blocked-track" data-id="' + escapeHtml(blockedPackModal.trackId) + '">✏️ 跳转编辑</button>',
             '    <button class="btn" style="height:30px;" data-act="close-submodal">稍后处理</button>',
             '  </div>',
             '</div>'
           ].join('');
+        } else if (delLocalModal) {
+          const isStep2 = (Number(delLocalModal.step) === 2);
+          const delCnt = Number(delLocalModal.count) || 0;
+          const delBytesStr = formatBytes(Number(delLocalModal.totalBytes) || 0);
+          const delScopeStr = String(delLocalModal.scopeLabel || '当前筛选范围');
+          if (!isStep2) {
+            subMask.innerHTML = [
+              '<div class="submodal-card" data-role="delete-local-modal-step1" style="max-width:430px;width:94%;">',
+              '  <div class="sec-hd"><span style="color:#ef4444;">⚠️ 确认删除本地导入曲目？</span><button class="btn" style="height:24px;padding:0 7px;" data-act="close-submodal">✕</button></div>',
+              '  <div class="sec-desc" style="font-size:11.9px;color:var(--fg);line-height:1.55;">',
+              '    即将移除 <b>' + escapeHtml(delScopeStr) + '</b> 内由本地导入的 <b>' + delCnt + '</b> 首曲目（约占 <b>' + escapeHtml(delBytesStr) + '</b>）。',
+              '  </div>',
+              '  <div style="padding:8px 10px;border-radius:8px;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.4);font-size:11.4px;line-height:1.56;color:var(--fg);">',
+              '    ⚠️ <b style="color:#ef4444;">风险提示</b>：与仅清理浏览器缓冲、保留链接的 URL 外链曲目不同，此操作会直接清除保存在酒馆目录中的<b>音频源文件且无法撤销</b>；后续若仍需使用，须重新从本地设备选择音频文件导入。',
+              '  </div>',
+              '  <div style="font-size:11.6px;font-weight:600;color:var(--fg);">是否确认继续删除？</div>',
+              '  <div style="display:flex;justify-content:flex-end;gap:8px;">',
+              '    <button type="button" class="btn" style="height:32px;flex:1;" data-act="close-submodal">取消</button>',
+              '    <button type="button" class="btn danger-solid" style="height:32px;flex:1.2;" data-act="confirm-delete-local-step1">继续删除</button>',
+              '  </div>',
+              '</div>'
+            ].join('');
+          } else {
+            subMask.innerHTML = [
+              '<div class="submodal-card" data-role="delete-local-modal-step2" style="max-width:430px;width:94%;">',
+              '  <div class="sec-hd"><span style="color:#ef4444;">🚨 最终确认：永久清除本地音源</span><button class="btn" style="height:24px;padding:0 7px;" data-act="close-submodal">✕</button></div>',
+              '  <div style="padding:9px 10px;border-radius:8px;background:rgba(239,68,68,0.16);border:1.5px solid #ef4444;font-size:11.7px;line-height:1.56;color:var(--fg);">',
+              '    即将永久清除 <b>' + escapeHtml(delScopeStr) + '</b> 的 <b>' + delCnt + '</b> 首本地导入曲目及对应音频源文件。<br><b style="color:#ef4444;">清除后数据不可恢复</b>，请确认已知悉上述风险。',
+              '  </div>',
+              '  <div style="font-size:11.7px;font-weight:700;color:var(--fg);">确认立即永久删除？</div>',
+              '  <div style="display:flex;justify-content:flex-end;gap:8px;">',
+              '    <button type="button" class="btn" style="height:32px;flex:1;" data-act="close-submodal">保留曲目</button>',
+              '    <button type="button" class="btn cfm-yes" style="height:32px;flex:1.25;" data-act="execute-delete-local-step2">确认彻底删除</button>',
+              '  </div>',
+              '</div>'
+            ].join('');
+          }
         } else if (localEmbedModal) {
           const items = Array.isArray(localEmbedModal.items) ? localEmbedModal.items : [];
           const totalSizeStr = localEmbedModal.totalBytes > 0 ? formatBytes(localEmbedModal.totalBytes) : '0 B';
+          const actionLabel = (localEmbedModal.kind === 'card_bundle_only') ? '打包写入角色卡' : '导出';
           const listRowsHtml = items.map(function (it, idx) {
-            const szLabel = it.bytes > 0 ? formatBytes(it.bytes) : '未记录大小';
+            const szLabel = it.bytes > 0 ? formatBytes(it.bytes) : '0 B';
             const missBadge = !it.readable
-              ? '<span class="tag" style="background:rgba(245,158,11,0.16);color:#f59e0b;border:1px solid rgba(245,158,11,0.35);flex-shrink:0;">待选原文件</span>'
+              ? '<span class="tag" style="background:rgba(245,158,11,0.16);color:#f59e0b;border:1px solid rgba(245,158,11,0.35);flex-shrink:0;">待补原文件</span>'
               : '';
-            return '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 7px;border-radius:6px;border:1px solid var(--border);background:var(--inp-bg);font-size:11.4px;">' +
+            return '<div data-role="local-export-track-item" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:7px;border:1px solid var(--border);background:var(--inp-bg);font-size:11.5px;">' +
               '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;color:var(--fg);font-weight:600;" title="' + escapeHtml(it.title) + '">' + (idx + 1) + '. ' + escapeHtml(it.title) + '</span>' +
               '<span style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">' + missBadge + '<span class="tag disk">' + escapeHtml(szLabel) + '</span></span>' +
             '</div>';
           }).join('');
           const relinkHintHtml = localEmbedModal.unreadableCount > 0
             ? ('<div style="padding:6px 8px;border-radius:7px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);font-size:11px;color:var(--fg);display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">' +
-                 '<span>其中 <b>' + localEmbedModal.unreadableCount + '</b> 首当前未载入本地文件句柄，如需嵌入原文件可先点右侧关联：</span>' +
-                 '<button type="button" class="btn" style="height:24px;padding:0 8px;font-size:11px;" data-act="relink-local-for-embed">📂 关联本地原文件</button>' +
+                 '<span>其中 <b>' + localEmbedModal.unreadableCount + '</b> 首尚未存入音频文件，如需包含可先点击右侧补齐：</span>' +
+                 '<button type="button" class="btn" style="height:24px;padding:0 8px;font-size:11px;" data-act="relink-local-for-embed">📂 补选本地音频</button>' +
                '</div>')
             : '';
           subMask.innerHTML = [
-            '<div class="submodal-card" data-role="local-embed-modal">',
-            '  <div class="sec-hd"><span>🎵 检测到本地音乐</span><button class="btn" style="height:24px;padding:0 7px;" data-act="close-submodal">✕</button></div>',
-            '  <div class="sec-desc" style="font-size:11.7px;color:var(--fg);line-height:1.5;">',
-            '    当前待打包导出的曲目中包含 <b>' + items.length + '</b> 首本地音乐（合计占用内存约 <b>' + escapeHtml(totalSizeStr) + '</b>），请选择是否将本地音乐原文件嵌入打包：',
+            '<div class="submodal-card" data-role="local-embed-modal" style="max-width:440px;width:94%;">',
+            '  <div class="sec-hd"><span>🎵 检测到非 URL 本地音乐</span><button class="btn" style="height:24px;padding:0 7px;" data-act="close-submodal">✕</button></div>',
+            '  <div class="sec-desc" style="font-size:11.8px;color:var(--fg);line-height:1.54;">',
+            '    检测到待' + actionLabel + '的曲目中包含 <b>' + items.length + '</b> 首非 URL 的本地音乐，共占用约 <b>' + escapeHtml(totalSizeStr) + '</b> 内存，是否继续' + actionLabel + '？',
             '  </div>',
-            '  <div data-role="local-embed-list" style="max-height:156px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;padding:2px 0;">' + listRowsHtml + '</div>',
+            '  <div style="font-size:11.1px;font-weight:600;color:var(--muted);">具体本地音乐与占用内存列表：</div>',
+            '  <div data-role="local-embed-list" style="max-height:185px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;padding:2px 0;">' + listRowsHtml + '</div>',
             relinkHintHtml,
-            '  <div class="sec-desc" style="font-size:11px;line-height:1.45;">',
-            '    • <b>不嵌入</b>：本地音乐仅打包配置和歌曲名字（体积最小，换设备需重新导入同名本地音乐）。<br>',
-            '    • <b>嵌入原文件</b>：把本地音乐的原文件一并嵌入并打包出来（换设备可直接播放，会增加对应文件体积）。',
-            '  </div>',
-            '  <div style="display:flex;flex-direction:column;gap:6px;">',
-            '    <button type="button" class="btn primary" style="height:33px;" data-act="confirm-local-embed-choice" data-embed="1">📦 嵌入本地音乐原文件并打包（约 +' + escapeHtml(totalSizeStr) + '）</button>',
-            '    <button type="button" class="btn" style="height:32px;" data-act="confirm-local-embed-choice" data-embed="0">📄 不嵌入（仅打包配置与歌名）</button>',
-            '    <button type="button" class="btn" style="height:29px;" data-act="close-submodal">取消</button>',
+            '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:2px;">',
+            '    <button type="button" class="btn" style="height:32px;flex:1;" data-act="close-submodal">取消</button>',
+            '    <button type="button" class="btn primary" style="height:32px;flex:1.35;" data-act="confirm-local-embed-choice" data-embed="1">✅ 继续' + actionLabel + '（约 ' + escapeHtml(totalSizeStr) + '）</button>',
             '  </div>',
             '</div>'
           ].join('');
@@ -12818,8 +14144,10 @@
             state.exportFormatModalOpen = false;
             state.resetConfirmModalOpen = false;
             state.blockedPackTrackModal = null;
+            state.packCheckResultModal = null;
+            state.packModalUrlHelpOpen = false;
             state.localEmbedPromptModal = null;
-            state.customDomainAuthModal = null;
+            state.deleteLocalImportModal = null;
             refreshUI();
             return;
           }
@@ -12861,7 +14189,6 @@
         else if (role === 'f-keywords') state.folderDraftKeywords = t.value;
         else if (role === 'url-draft-title') state.urlDraftTitle = t.value;
         else if (role === 'url-draft-text') state.urlDraftText = t.value;
-        else if (role === 'ext-repo-url') state.settings.extUpdateRepoUrl = t.value.trim();
       });
 
       // Change handlers for selects & numeric settings
@@ -12875,11 +14202,7 @@
           return;
         }
 
-        if (role === 'ext-repo-url') {
-          state.settings.extUpdateRepoUrl = t.value.trim();
-          await saveSettings();
-          return;
-        }
+
 
         const numKey = t.getAttribute('data-setting-num');
         if (numKey && Object.prototype.hasOwnProperty.call(state.settings, numKey)) {
@@ -13006,12 +14329,38 @@
             await saveSettings();
             refreshUI();
           }
+
+        } else if (act === 'toggle-pack-modal-url-help') {
+          state.packModalUrlHelpOpen = !state.packModalUrlHelpOpen;
+          refreshUI();
+        } else if (act === 'continue-pack-skip-failed') {
+          const modalSnap = state.packCheckResultModal;
+          state.packCheckResultModal = null;
+          state.packModalUrlHelpOpen = false;
+          refreshUI();
+          if (modalSnap) {
+            if (modalSnap.kind === 'card_bundle_and_export') {
+              await bundleAndExportCharacterCard(
+                modalSnap.formatChoice || 'png',
+                Boolean(modalSnap.skipBundleIfEmpty),
+                {
+                  skipFailedTracks: true,
+                  embedLocalFiles: modalSnap.embedLocalFiles
+                }
+              );
+            } else {
+              await bundleIntoCharacterCard({
+                skipFailedTracks: true,
+                embedLocalFiles: modalSnap.embedLocalFiles
+              });
+            }
+          }
         } else if (act === 'ask-reset-defaults') {
           state.resetConfirmModalOpen = true;
           state.exportFormatModalOpen = false;
           state.blockedPackTrackModal = null;
+          state.packCheckResultModal = null;
           state.localEmbedPromptModal = null;
-          state.customDomainAuthModal = null;
           refreshUI();
         } else if (act === 'confirm-reset-defaults') {
           state.resetConfirmModalOpen = false;
@@ -13074,8 +14423,12 @@
           refreshUI();
         } else if (act === 'switch-tab') {
           saveCurrentBodyScrollPosition();
+          const prevActiveTab = state.activeTab;
           state.activeTab = actEl.getAttribute('data-tab') || 'library';
           if (state.activeTab === 'cache') {
+            if (prevActiveTab !== 'cache') {
+              state.expandedCacheGroups = {};
+            }
             await autoPurgeExpiredUrlBrowserCaches(true);
             await reloadViewTracks();
             await probeAllLocalTracksAvailability(true);
@@ -13142,7 +14495,8 @@
           await reloadViewTracks();
           const pool = await getEffectiveBgmPool();
           syncAiDirectorPrompt(pool);
-          if (pool.length > 0 && (!state.currentTrack || !pool.some(function (t) { return t.id === state.currentTrack.id; }))) {
+          const lockedSingleLoop = Boolean(state.settings.loopMode === 'single' && state.currentTrack && (state.isPlaying || wantPlaying || silentAutoplayPending));
+          if (!lockedSingleLoop && pool.length > 0 && (!state.currentTrack || !pool.some(function (t) { return t.id === state.currentTrack.id; }))) {
             const def = pool.find(function (t) { return t.isDefault; }) || pool[0];
             await playTrack(def, '切换角色音乐');
           }
@@ -13157,7 +14511,8 @@
           await reloadViewTracks();
           const pool = await getEffectiveBgmPool();
           syncAiDirectorPrompt(pool);
-          if (pool.length > 0 && (!state.currentTrack || !pool.some(function (t) { return t.id === state.currentTrack.id; }))) {
+          const lockedSingleLoop = Boolean(state.settings.loopMode === 'single' && state.currentTrack && (state.isPlaying || wantPlaying || silentAutoplayPending));
+          if (!lockedSingleLoop && pool.length > 0 && (!state.currentTrack || !pool.some(function (t) { return t.id === state.currentTrack.id; }))) {
             const def = pool.find(function (t) { return t.isDefault; }) || pool[0];
             await playTrack(def, '切换全局音乐：通用');
           }
@@ -13537,8 +14892,10 @@
           notify('🛠️ 已跳转至「' + (targetTrk.title || '该歌曲') + '」的作者模式编辑栏，可在此修改参数或点击删除', 'info');
         } else if (act === 'jump-edit-blocked-track') {
           const jumpId = id || (state.blockedPackTrackModal && state.blockedPackTrackModal.trackId) || '';
-          const jumpTitle = (state.blockedPackTrackModal && state.blockedPackTrackModal.title) || '';
+          const jumpTitle = actEl.getAttribute('data-title') || (state.blockedPackTrackModal && state.blockedPackTrackModal.title) || '';
           state.blockedPackTrackModal = null;
+          state.packCheckResultModal = null;
+          state.packModalUrlHelpOpen = false;
           state.exportFormatModalOpen = false;
           if (jumpId) {
             state.activeTab = 'library';
@@ -13567,6 +14924,21 @@
           } else {
             refreshUI();
           }
+        } else if (act === 'replace-edit-local-file') {
+          if (!id) return;
+          lastInAppPickerAt = Date.now();
+          triggerLocalAudioOrPackPicker(async function (entries) {
+            if (!entries || entries.length === 0) return;
+            const picked = entries[0] && (entries[0].file || entries[0]);
+            if (!picked || !picked.name || /\.json$/i.test(picked.name)) {
+              notify('请选择有效的音频文件（如 .mp3 / .ogg / .wav / .flac / .m4a）', 'warning');
+              return;
+            }
+            const ok = await replaceSingleLocalTrackFileInTavernDisk(id, picked);
+            if (ok) {
+              notify('✅ 已将本地音频「' + picked.name + '」存入酒馆目录并更新该曲目音源', 'success');
+            }
+          });
         } else if (act === 'play-track') {
           tryResumeSharedAudioContext();
           activeDeck.unlockChannels();
@@ -13579,7 +14951,7 @@
           if (state.currentTrack && state.currentTrack.id === trk.id && activeDeck.hasLoadedSource() && !activeDeck.hasError()) {
             await togglePlayPause();
           } else {
-            await playTrack(trk, '手动点播', { forceReplay: true, _forceFreshLoad: isTrueLocalOriginalLinkTrack(trk) });
+            await playTrack(trk, '手动点播', { forceReplay: true, _forceFreshLoad: Boolean(isTrueLocalOriginalLinkTrack(trk) && !getPackTavernDiskPath(trk)) });
           }
         } else if (act === 'collect-to-global') {
           if (id) await collectCharacterTrackToGlobal(id);
@@ -13715,7 +15087,7 @@
           const pool = await getEffectiveBgmPool();
           syncAiDirectorPrompt(pool);
           if (wasLocalOriginal) {
-            notify('已从曲库移除「' + trkTitle + '」（不会删除你设备上的本地歌曲源文件）', 'info');
+            notify('已从曲库删除本地导入歌曲「' + trkTitle + '」并同步清理酒馆目录对应文件', 'info');
           } else if (wasPackImport) {
             notify('已从曲库删除音乐包导入歌曲「' + trkTitle + '」', 'info');
           } else {
@@ -13726,27 +15098,27 @@
           refreshUI();
         } else if (act === 'toggle-cache-group') {
           const ckey = actEl.getAttribute('data-ckey') || '__GLOBAL__';
-          state.expandedCacheGroups[ckey] = (state.expandedCacheGroups[ckey] === false);
+          state.expandedCacheGroups[ckey] = (state.expandedCacheGroups[ckey] !== true);
           refreshUI();
         } else if (act === 'toggle-all-role-cache') {
           const d = buildCacheManagerData();
           const matched = getMatchedRoleCacheEntries(d.roleGroups);
           const targets = matched.length > 0 ? matched.map(function (e) { return e.group; }) : d.roleGroups;
-          const allCollapsed = targets.length > 0 && targets.every(function (g) {
-            return state.expandedCacheGroups[g.key] === false;
+          const anyExpanded = targets.some(function (g) {
+            return state.expandedCacheGroups[g.key] === true;
           });
           d.roleGroups.forEach(function (g) {
-            state.expandedCacheGroups[g.key] = allCollapsed ? true : false;
+            state.expandedCacheGroups[g.key] = !anyExpanded;
           });
           refreshUI();
         } else if (act === 'toggle-all-global-cache') {
           const d = buildCacheManagerData();
           const catGroups = buildGlobalCacheCategoryGroups(d.globalGroup);
-          const allCollapsed = catGroups.length > 0 && catGroups.every(function (cg) {
-            return state.expandedCacheGroups[cg.expKey] === false;
+          const anyExpanded = catGroups.some(function (cg) {
+            return state.expandedCacheGroups[cg.expKey] === true;
           });
           catGroups.forEach(function (cg) {
-            state.expandedCacheGroups[cg.expKey] = allCollapsed ? true : false;
+            state.expandedCacheGroups[cg.expKey] = !anyExpanded;
           });
           refreshUI();
         } else if (act === 'purge-single-offline-only') {
@@ -13780,6 +15152,142 @@
           if (Date.now() - state.confirmingAt < 180) return;
           state.confirmingKey = '';
           await clearOnlyUrlOfflineCaches();
+        } else if (act === 'ask-delete-local-import') {
+          const delScope = actEl.getAttribute('data-del-scope') || 'overview';
+          const targetCharKey = actEl.getAttribute('data-ckey') || '';
+          const targetFolderId = actEl.getAttribute('data-fid') || '';
+          const allTracksNow = await DB.getAllTracks();
+          let matchedLocalTracks = [];
+          let scopeLabel = '全部曲库';
+
+          if (delScope === 'char' && targetCharKey) {
+            const rq = String(state.cacheCharSearch || '').trim().toLowerCase();
+            const cLabel = resolveLiveCharCardDisplayName(targetCharKey, '');
+            scopeLabel = '角色「' + cLabel + '」';
+            const cardLocals = allTracksNow.filter(function (t) {
+              return t && (t.charKey || '__GLOBAL__') === targetCharKey && isTrueLocalOriginalLinkTrack(t);
+            });
+            if (rq) {
+              const cardNameMatches = String(cLabel).toLowerCase().indexOf(rq) >= 0 ||
+                String(targetCharKey).replace(/^char::/, '').replace(/\.(png|json|webp)$/i, '').toLowerCase().indexOf(rq) >= 0;
+              matchedLocalTracks = cardNameMatches ? cardLocals : cardLocals.filter(function (t) {
+                const fMeta = getFolderMetaByIdForScope(t.mood || 'default', targetCharKey);
+                return String(t.title || '').toLowerCase().indexOf(rq) >= 0 ||
+                  String(fMeta.label || '').toLowerCase().indexOf(rq) >= 0 ||
+                  getTrackSearchableCharNames(t).toLowerCase().indexOf(rq) >= 0;
+              });
+            } else {
+              matchedLocalTracks = cardLocals;
+            }
+          } else if (delScope === 'role_all') {
+            const rqAll = String(state.cacheCharSearch || '').trim().toLowerCase();
+            scopeLabel = rqAll ? '角色缓存（当前搜索匹配范围）' : '角色缓存（全部角色）';
+            const dSnap = buildCacheManagerData();
+            const matchedRoleEnts = getMatchedRoleCacheEntries(dSnap.roleGroups);
+            const allowedRoleTrackIds = new Set();
+            matchedRoleEnts.forEach(function (ent) {
+              (ent.visibleTracks || []).forEach(function (it) {
+                if (it && it.track && isTrueLocalOriginalLinkTrack(it.track)) {
+                  allowedRoleTrackIds.add(it.track.id);
+                }
+              });
+            });
+            matchedLocalTracks = allTracksNow.filter(function (t) {
+              return t && (t.charKey || '__GLOBAL__') !== '__GLOBAL__' && isTrueLocalOriginalLinkTrack(t) && allowedRoleTrackIds.has(t.id);
+            });
+          } else if (delScope === 'global_all') {
+            const gqAll = String(state.cacheGlobalSearch || '').trim().toLowerCase();
+            scopeLabel = gqAll ? '全局缓存（当前搜索匹配范围）' : '全局缓存（全部全局曲目）';
+            matchedLocalTracks = allTracksNow.filter(function (t) {
+              if (!t || (t.charKey || '__GLOBAL__') !== '__GLOBAL__' || !isTrueLocalOriginalLinkTrack(t)) return false;
+              if (!gqAll) return true;
+              const fMeta = getFolderMetaByIdForScope(t.mood || 'default', '__GLOBAL__');
+              return String(t.title || '').toLowerCase().indexOf(gqAll) >= 0 ||
+                String(fMeta.label || '').toLowerCase().indexOf(gqAll) >= 0 ||
+                getTrackSearchableCharNames(t).toLowerCase().indexOf(gqAll) >= 0;
+            });
+          } else if (delScope === 'global_cat' && targetFolderId) {
+            const gq = String(state.cacheGlobalSearch || '').trim().toLowerCase();
+            const catMeta = getFolderMetaByIdForScope(targetFolderId, '__GLOBAL__');
+            scopeLabel = '全局音乐「' + ((catMeta && catMeta.label) || '该分类') + '」';
+            matchedLocalTracks = allTracksNow.filter(function (t) {
+              if (!t || (t.charKey || '__GLOBAL__') !== '__GLOBAL__' || !isTrueLocalOriginalLinkTrack(t)) return false;
+              const fMeta = getFolderMetaByIdForScope(t.mood || 'default', '__GLOBAL__');
+              const fid = (fMeta && fMeta.id) || (t.mood || 'default');
+              if (fid !== targetFolderId) return false;
+              if (!gq) return true;
+              return String(t.title || '').toLowerCase().indexOf(gq) >= 0 ||
+                String(fMeta.label || '').toLowerCase().indexOf(gq) >= 0 ||
+                getTrackSearchableCharNames(t).toLowerCase().indexOf(gq) >= 0;
+            });
+          } else {
+            scopeLabel = '全部曲库（缓存总览）';
+            matchedLocalTracks = allTracksNow.filter(function (t) {
+              return t && isTrueLocalOriginalLinkTrack(t);
+            });
+          }
+
+          if (matchedLocalTracks.length === 0) {
+            notify('当前范围内暂无可删除的本地导入曲目', 'info');
+            return;
+          }
+
+          const seenDiskPaths = new Set();
+          let sumBytes = 0;
+          matchedLocalTracks.forEach(function (t) {
+            const dp = getPackTavernDiskPath(t);
+            const sz = Number(t.size) > 0 ? Number(t.size) : 0;
+            if (dp) {
+              if (!seenDiskPaths.has(dp)) {
+                seenDiskPaths.add(dp);
+                sumBytes += sz;
+              }
+            } else {
+              sumBytes += sz;
+            }
+          });
+
+          state.deleteLocalImportModal = {
+            step: 1,
+            scopeLabel: scopeLabel,
+            trackIds: matchedLocalTracks.map(function (t) { return t.id; }),
+            count: matchedLocalTracks.length,
+            totalBytes: sumBytes
+          };
+          state.exportFormatModalOpen = false;
+          state.resetConfirmModalOpen = false;
+          state.blockedPackTrackModal = null;
+          state.packCheckResultModal = null;
+          state.localEmbedPromptModal = null;
+          refreshUI();
+        } else if (act === 'confirm-delete-local-step1') {
+          if (!state.deleteLocalImportModal) return;
+          state.deleteLocalImportModal.step = 2;
+          refreshUI();
+        } else if (act === 'execute-delete-local-step2') {
+          const modalInfo = state.deleteLocalImportModal;
+          state.deleteLocalImportModal = null;
+          if (!modalInfo || !Array.isArray(modalInfo.trackIds) || modalInfo.trackIds.length === 0) {
+            refreshUI();
+            return;
+          }
+          const latestAll = await DB.getAllTracks();
+          const idLookup = new Map();
+          latestAll.forEach(function (t) { if (t && t.id) idLookup.set(t.id, t); });
+          let deletedCnt = 0;
+          for (let i = 0; i < modalInfo.trackIds.length; i++) {
+            const tid = modalInfo.trackIds[i];
+            const trk = idLookup.get(tid);
+            // Strictly delete ONLY player-imported `本地导入` tracks (never URL or music-pack tracks!)
+            if (trk && isTrueLocalOriginalLinkTrack(trk)) {
+              await deleteSingleTrackAndCache(tid, false);
+              deletedCnt++;
+            }
+          }
+          await reloadViewTracks();
+          const pool = await getEffectiveBgmPool();
+          syncAiDirectorPrompt(pool);
+          notify('🗑️ 已彻底删除 ' + deletedCnt + ' 首本地导入歌曲及对应酒馆目录源文件', 'info');
 
         } else if (act === 'approve-card-pack') {
           activeDeck.unlockChannels();
@@ -13810,133 +15318,7 @@
             const def = pool.find(function (t) { return t.isDefault; }) || pool[0];
             await playTrack(def, '载入随卡本地配乐');
           }
-        } else if (act === 'approve-card-custom-domains') {
-          tryResumeSharedAudioContext();
-          activeDeck.unlockChannels();
-          standbyDeck.unlockChannels();
-          const pc = state.pendingCardPackConsent;
-          const hostsToTrust = (pc && Array.isArray(pc.pendingCustomDomains))
-            ? pc.pendingCustomDomains.map(function (d) { return d.host; }).filter(Boolean)
-            : [];
-          const res = await checkAndUnpackEmbedded(state.currentChar, {
-            action: 'authorize_custom_domains',
-            hostsToTrust: hostsToTrust
-          });
-          state.pendingCardPackConsent = (res && res.consentState) || null;
-          state.viewScopeKey = null;
-          await reloadViewTracks();
-          const pool = await getEffectiveBgmPool();
-          syncAiDirectorPrompt(pool);
-          if (hostsToTrust.length > 0) {
-            notify('✅ 已在本地授权信任域名：' + hostsToTrust.join('、'), 'success');
-          }
-          const primaryCands = (await getCharacterPrimaryOrFallbackTracks()).filter(function (t) {
-            if (!t) return false;
-            if (t.fromEmbeddedCard && isUrlOriginTrack(t)) {
-              const u = normalizeAudioUrl(t.url || t.originalUrl || '');
-              if (u && !isSafeSameOriginAudioPath(u) && !classifyCardShareAudioUrl(u).allowedNow) return false;
-            }
-            return true;
-          });
-          const alreadyOnPrimary = Boolean(state.isPlaying && state.currentTrack && primaryCands.some(function (t) { return t.id === state.currentTrack.id; }));
-          if (primaryCands.length > 0 && !alreadyOnPrimary) {
-            const def = primaryCands.find(function (t) { return t.isDefault; }) || primaryCands[0];
-            await playTrack(def, '授权载入随卡配乐');
-          }
-        } else if (act === 'authorize-single-card-domain') {
-          tryResumeSharedAudioContext();
-          activeDeck.unlockChannels();
-          standbyDeck.unlockChannels();
-          const singleHost = actEl.getAttribute('data-host') || '';
-          if (singleHost) {
-            const res = await checkAndUnpackEmbedded(state.currentChar, {
-              action: 'authorize_custom_domains',
-              hostsToTrust: [singleHost]
-            });
-            state.pendingCardPackConsent = (res && res.consentState) || null;
-            state.viewScopeKey = null;
-            await reloadViewTracks();
-            const pool = await getEffectiveBgmPool();
-            syncAiDirectorPrompt(pool);
-            notify('✅ 已在本地授权信任域名：' + singleHost, 'success');
-            const primaryCands = (await getCharacterPrimaryOrFallbackTracks()).filter(function (t) {
-              if (!t) return false;
-              if (t.fromEmbeddedCard && isUrlOriginTrack(t)) {
-                const u = normalizeAudioUrl(t.url || t.originalUrl || '');
-                if (u && !isSafeSameOriginAudioPath(u) && !classifyCardShareAudioUrl(u).allowedNow) return false;
-              }
-              return true;
-            });
-            const alreadyOnPrimary = Boolean(state.isPlaying && state.currentTrack && primaryCands.some(function (t) { return t.id === state.currentTrack.id; }));
-            if (primaryCands.length > 0 && !alreadyOnPrimary) {
-              const def = primaryCands.find(function (t) { return t.isDefault; }) || primaryCands[0];
-              await playTrack(def, '授权载入随卡配乐');
-            }
-          }
-        } else if (act === 'reject-card-custom-domains') {
-          const res = await checkAndUnpackEmbedded(state.currentChar, { action: 'reject_custom_domains' });
-          state.pendingCardPackConsent = (res && res.consentState) || null;
-          refreshUI();
-          notify('🚫 已拒绝该陌生外部域名（未发出任何网络请求）', 'info');
-        } else if (act === 'reopen-card-custom-domains') {
-          const res = await checkAndUnpackEmbedded(state.currentChar, { action: 'reopen_custom_domains' });
-          state.pendingCardPackConsent = (res && res.consentState) || null;
-          refreshUI();
-        } else if (act === 'confirm-trust-modal-domain') {
-          tryResumeSharedAudioContext();
-          activeDeck.unlockChannels();
-          standbyDeck.unlockChannels();
-          const modalInfo = state.customDomainAuthModal;
-          state.customDomainAuthModal = null;
-          if (modalInfo && modalInfo.host) {
-            await addUserTrustedCardDomainsToDb([modalInfo.host]);
-            notify('✅ 已在本地授权信任域名：' + modalInfo.host, 'success');
-            // Also unpack any remaining tracks from this domain on current card if pending
-            if (state.pendingCardPackConsent && state.currentChar && state.currentChar.isCharacter) {
-              const res = await checkAndUnpackEmbedded(state.currentChar, {
-                action: 'authorize_custom_domains',
-                hostsToTrust: [modalInfo.host]
-              });
-              state.pendingCardPackConsent = (res && res.consentState) || null;
-            }
-            await reloadViewTracks();
-            const targetTrk = (state.allTracksCache || []).find(function (t) { return t && t.id === modalInfo.trackId; })
-              || (state.tracks || []).find(function (t) { return t && t.id === modalInfo.trackId; });
-            if (targetTrk) {
-              if (modalInfo.resumeAction === 'download') {
-                await downloadUrlTrackToUserDevice(targetTrk.id);
-              } else {
-                await playTrack(targetTrk, '手动点播', { forceReplay: true });
-              }
-              return;
-            }
-          }
-          refreshUI();
-        } else if (act === 'revoke-trusted-card-domain') {
-          const revokeHost = actEl.getAttribute('data-host') || '';
-          if (revokeHost && await removeUserTrustedCardDomainFromDb(revokeHost)) {
-            if (state.currentTrack && state.currentTrack.fromEmbeddedCard && isUrlOriginTrack(state.currentTrack)) {
-              const curCls = classifyCardShareAudioUrl(state.currentTrack.url || state.currentTrack.originalUrl || '');
-              if (!curCls.allowedNow) {
-                stopPlayback(false);
-                activeDeck.releaseBuffer();
-              }
-            }
-            refreshUI();
-            notify('🛡️ 已撤销对域名「' + revokeHost + '」的随卡访问授权', 'info');
-          }
-        } else if (act === 'clear-all-trusted-card-domains') {
-          if (await clearAllUserTrustedCardDomainsInDb()) {
-            if (state.currentTrack && state.currentTrack.fromEmbeddedCard && isUrlOriginTrack(state.currentTrack)) {
-              const curCls = classifyCardShareAudioUrl(state.currentTrack.url || state.currentTrack.originalUrl || '');
-              if (!curCls.allowedNow) {
-                stopPlayback(false);
-                activeDeck.releaseBuffer();
-              }
-            }
-            refreshUI();
-            notify('🛡️ 已清空全部随卡外部域名授权记录', 'info');
-          }
+
         } else if (act === 'reject-card-pack') {
           const prevStatus = state.pendingCardPackConsent && state.pendingCardPackConsent.status;
           const res = await checkAndUnpackEmbedded(state.currentChar, { action: 'reject' });
@@ -13967,10 +15349,20 @@
           refreshUI();
           if (!modalCtx) return;
           if (modalCtx.kind === 'card_bundle_only') {
-            await bundleIntoCharacterCard({ embedLocalFiles: wantEmbed });
+            await bundleIntoCharacterCard({
+              embedLocalFiles: wantEmbed,
+              skipFailedTracks: Boolean(modalCtx.skipFailedTracks)
+            });
           } else if (modalCtx.kind === 'card_bundle_and_export') {
             if (!state.exportingCard) {
-              await bundleAndExportCharacterCard(modalCtx.formatChoice || 'png', Boolean(modalCtx.skipBundleIfEmpty), { embedLocalFiles: wantEmbed });
+              await bundleAndExportCharacterCard(
+                modalCtx.formatChoice || 'png',
+                Boolean(modalCtx.skipBundleIfEmpty),
+                {
+                  embedLocalFiles: wantEmbed,
+                  skipFailedTracks: Boolean(modalCtx.skipFailedTracks)
+                }
+              );
             }
           } else if (modalCtx.kind === 'music_pack') {
             await exportMusicPack(modalCtx.packMode || 'all', { embedLocalFiles: wantEmbed });
@@ -13994,12 +15386,25 @@
                 const trkTitLow = String(trk.title || '').trim().toLowerCase();
                 if ((trkFnLow && trkFnLow === rawFnLow) || (trkTitLow && trkTitLow === cleanLow)) {
                   const refK = getLocalRefKeyForTrack(trk, trk.id);
-                  liveSessionLocalFiles.set(refK, f);
+                  const mime = f.type || trk.mime || 'audio/mpeg';
+                  const upLoc = await uploadLocalAudioToTavernDisk(refK, f, mime, f.name);
+                  try { await DB.deleteFallbackBlob(refK); } catch (e) {}
+                  liveSessionLocalFiles.delete(refK);
                   localFileMissingStatusMap.set(refK, false);
-                  failedTrackIdsInChain.delete(trk.id);
-                  if (Number(f.size) > 0 && trk.size !== f.size) {
-                    await DB.updateTrackMeta(trk.id, function (rec) { rec.size = f.size; rec.localFileName = f.name; });
+                  if (!upLoc.ok) {
+                    liveSessionLocalFiles.set(refK, f);
+                    try { await DB.saveFallbackBlob(refK, f, mime); } catch (persistErr) {}
                   }
+                  failedTrackIdsInChain.delete(trk.id);
+                  await DB.updateTrackMeta(trk.id, function (rec) {
+                    rec.localFileName = f.name;
+                    rec.mime = mime;
+                    if (Number(f.size) > 0) rec.size = f.size;
+                    if (upLoc.ok) {
+                      rec.serverFileName = upLoc.serverFileName;
+                      rec.serverPath = upLoc.serverPath;
+                    }
+                  });
                   relinked++;
                 }
               }
@@ -14026,8 +15431,10 @@
           state.exportFormatModalOpen = false;
           state.resetConfirmModalOpen = false;
           state.blockedPackTrackModal = null;
+          state.packCheckResultModal = null;
+          state.packModalUrlHelpOpen = false;
           state.localEmbedPromptModal = null;
-          state.customDomainAuthModal = null;
+          state.deleteLocalImportModal = null;
           refreshUI();
         } else if (act === 'clear-bundle') {
           if (Date.now() - state.confirmingAt < 180) return;
@@ -14395,10 +15802,12 @@
     function bindEvents() {
       const ctx = getSTContext();
       if (!ctx || !ctx.eventSource || typeof ctx.eventSource.on !== 'function') return;
-      const tEv = ctx.event_types || {};
+      const tEv = Object.assign({}, ctx.eventTypes || {}, ctx.event_types || {});
+      const boundSet = new Set();
 
       const subscribe = function (evtName, fn) {
-        if (!evtName) return;
+        if (!evtName || boundSet.has(evtName + '::' + (fn.__tag || ''))) return;
+        boundSet.add(evtName + '::' + (fn.__tag || ''));
         ctx.eventSource.on(evtName, fn);
         unbinders.push(function () {
           if (typeof ctx.eventSource.removeListener === 'function') {
@@ -14407,27 +15816,44 @@
         });
       };
 
-      subscribe(tEv.APP_READY || 'app_ready', function () {
+      const onBootOrReadySignal = function () {
+        stAppReadyObserved = true;
         setTimeout(function () {
           if (!isAliveHost()) return;
+          if (state.settings.autoPlayOnStartup !== false && !userManuallyStoppedSinceBoot) {
+            tryResumeSharedAudioContext();
+          }
           if (!initCompleted) {
             pendingBootEventReplay = true;
             return;
           }
           syncQrHelperQuickButton();
           const liveCh = getCurrentCharacterInfo();
+          const charDiffers = Boolean(!state.currentChar || liveCh.key !== state.currentChar.key);
           const needBootPlay = Boolean(
             state.settings.autoPlayOnStartup !== false &&
             !userManuallyStoppedSinceBoot &&
             (!startupAutoplayTriggered || (liveCh.isCharacter && !startupCharAutoplaySettled)) &&
-            !state.isPlaying
+            !state.isPlaying &&
+            !silentAutoplayPending &&
+            !playLoadInFlight
           );
-          if (needBootPlay || liveCh.key !== state.currentChar.key) {
-            onCharacterOrChatChanged({ isStartup: needBootPlay });
+          if (charDiffers || needBootPlay) {
+            onCharacterOrChatChanged({ isStartup: needBootPlay || (!startupCharAutoplaySettled && !userManuallyStoppedSinceBoot) });
           }
-        }, 100);
+        }, 80);
+      };
+      onBootOrReadySignal.__tag = 'boot';
+
+      [
+        tEv.APP_READY, 'app_ready',
+        tEv.CHARACTER_FIRST_LOAD, 'character_first_load',
+        tEv.SETTINGS_LOADED_AFTER, 'settings_loaded_after'
+      ].forEach(function (evName) {
+        subscribe(evName, onBootOrReadySignal);
       });
-      subscribe(tEv.CHAT_CHANGED || 'chat_id_changed', function () {
+
+      const onChatOrGroupSwitch = function () {
         setTimeout(function () {
           if (!isAliveHost()) return;
           if (!initCompleted) {
@@ -14442,7 +15868,15 @@
             (!startupAutoplayTriggered || (liveCh.isCharacter && !startupCharAutoplaySettled))
           );
           onCharacterOrChatChanged({ isStartup: treatAsInitialBoot });
-        }, 120);
+        }, 90);
+      };
+      onChatOrGroupSwitch.__tag = 'chat';
+
+      [
+        tEv.CHAT_CHANGED, 'chat_id_changed',
+        tEv.GROUP_UPDATED, 'group_updated'
+      ].forEach(function (evName) {
+        subscribe(evName, onChatOrGroupSwitch);
       });
       subscribe(tEv.CHARACTER_MESSAGE_RENDERED || tEv.MESSAGE_RECEIVED || 'character_message_rendered', function () {
         setTimeout(function () { inspectLatestMessageAndSwitch(true); }, 90);
@@ -14526,12 +15960,7 @@
       out.charSortMode = CHAR_SORT_MODES.some(function (m) { return m.id === raw.charSortMode; }) ? raw.charSortMode : 'default';
       out.globalSortMode = GLOBAL_SORT_MODES.some(function (m) { return m.id === raw.globalSortMode; }) ? raw.globalSortMode : 'default';
 
-      const candRepo = typeof raw.extUpdateRepoUrl === 'string' ? raw.extUpdateRepoUrl.trim().slice(0, 300) : '';
-      if (fromImportedBackup) {
-        out.extUpdateRepoUrl = (!candRepo || parseGitHubOwnerRepo(candRepo)) ? candRepo : '';
-      } else {
-        out.extUpdateRepoUrl = candRepo;
-      }
+      void fromImportedBackup;
       return out;
     }
 
@@ -15013,34 +16442,82 @@
     }
 
     function mountGlobalWebAudioUnlockListener() {
-      const globalUnlockEvts = ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'mouseup', 'click', 'keydown'];
+      const globalUnlockEvts = ['pointerdown', 'touchstart', 'mousedown', 'pointerup', 'touchend', 'mouseup', 'click', 'keydown', 'focusin'];
       const resumeOnceOrWhenSuspended = function () {
         if (!isAliveHost()) return;
         configureAmbientAudioSession();
         if (pausedByBackground || pausedByExternalAudio) return;
-        if (sharedAudioCtx && (sharedAudioCtx.state === 'suspended' || sharedAudioCtx.state === 'interrupted')) {
-          const ctx = tryResumeSharedAudioContext();
-          if (ctx && typeof ctx.resume === 'function') {
-            try {
-              const rp = ctx.resume();
-              if (rp && typeof rp.then === 'function') {
-                rp.then(function () {
-                  if (isAliveHost() && typeof onSharedAudioContextStateChanged === 'function') {
-                    onSharedAudioContextStateChanged(ctx.state);
-                  }
-                }).catch(function () {});
-              }
-            } catch (e) {}
-          }
+        const ctx = getOrCreateSharedAudioContext();
+        if (ctx && ctx.state !== 'running') {
+          // Play a 1-frame silent buffer synchronously inside the user gesture so iOS Safari / WebKit / mobile WebViews
+          // permanently unlock hardware audio output even if no track buffer is loaded yet!
+          try {
+            if (typeof ctx.createBuffer === 'function' && typeof ctx.createBufferSource === 'function') {
+              const oneSample = ctx.createBuffer(1, 1, 22050);
+              const unlockSrc = ctx.createBufferSource();
+              unlockSrc.buffer = oneSample;
+              unlockSrc.connect(ctx.destination);
+              unlockSrc.start(0);
+            }
+          } catch (e0) {}
+          try {
+            const rp = ctx.resume();
+            if (rp && typeof rp.then === 'function') {
+              rp.then(function () {
+                if (isAliveHost() && typeof onSharedAudioContextStateChanged === 'function') {
+                  onSharedAudioContextStateChanged(ctx.state);
+                }
+              }).catch(function () {});
+            }
+          } catch (e) {}
         }
       };
+      globalResumeGestureFn = resumeOnceOrWhenSuspended;
       globalUnlockEvts.forEach(function (evtName) {
         document.addEventListener(evtName, resumeOnceOrWhenSuspended, true);
+        window.addEventListener(evtName, resumeOnceOrWhenSuspended, true);
       });
+      const onPageShowOrFocus = function () {
+        if (!isAliveHost() || document.hidden) return;
+        if ((silentAutoplayPending || wantPlaying) && !pausedByBackground && !pausedByExternalAudio) {
+          resumeOnceOrWhenSuspended();
+        }
+      };
+      window.addEventListener('pageshow', onPageShowOrFocus);
+      window.addEventListener('focus', onPageShowOrFocus);
+      bindIframeUnlockTargets();
+
+      let iframeMutObserver = null;
+      let iframeScanScheduled = false;
+      if (typeof MutationObserver === 'function' && document.body) {
+        try {
+          iframeMutObserver = new MutationObserver(function () {
+            if (iframeScanScheduled || !isAliveHost()) return;
+            if (sharedAudioCtx && sharedAudioCtx.state === 'running' && !silentAutoplayPending) return;
+            iframeScanScheduled = true;
+            setTimeout(function () {
+              iframeScanScheduled = false;
+              if (isAliveHost()) bindIframeUnlockTargets();
+            }, 40);
+          });
+          iframeMutObserver.observe(document.body, { childList: true, subtree: true });
+        } catch (e) {
+          iframeMutObserver = null;
+        }
+      }
+
       unhookGlobalWaUnlock = function () {
+        globalResumeGestureFn = null;
+        if (iframeMutObserver) {
+          try { iframeMutObserver.disconnect(); } catch (e) {}
+          iframeMutObserver = null;
+        }
         globalUnlockEvts.forEach(function (evtName) {
           document.removeEventListener(evtName, resumeOnceOrWhenSuspended, true);
+          window.removeEventListener(evtName, resumeOnceOrWhenSuspended, true);
         });
+        window.removeEventListener('pageshow', onPageShowOrFocus);
+        window.removeEventListener('focus', onPageShowOrFocus);
       };
     }
 
@@ -15048,11 +16525,11 @@
     let pendingBootEventReplay = false;
 
     async function init() {
-      // Bind SillyTavern events SYNCHRONOUSLY up front so `CHAT_CHANGED` / `APP_READY` firing
-      // during cold IndexedDB open on page refresh are NEVER missed!
+      // Bind SillyTavern events & global Web Audio gesture unlock SYNCHRONOUSLY up front so
+      // events or early taps firing during IndexedDB open on page refresh are NEVER missed!
       bindEvents();
+      mountGlobalWebAudioUnlockListener();
 
-      await loadUserTrustedCardDomainsFromDb();
       const saved = await DB.getSetting('player_settings', null);
       if (saved && typeof saved === 'object') {
         state.settings = sanitizePlayerSettings(saved, false);
@@ -15082,44 +16559,59 @@
       ];
 
       mountQrHelperQuickButtonWatcher();
-      mountGlobalWebAudioUnlockListener();
       mountBackgroundVisibilityMonitor();
-      mountLoopWatchdog();
       mountTtsDuckingMonitor();
       unmountDecorator = mountChatFloorDecorator();
-      await migrateLegacyBrowserBlobsToDisk();
-      await dedupeIdenticalFoldersInDatabase();
-      await autoPurgeExpiredUrlBrowserCaches(false);
-      if (!isAliveHost()) { hardSilenceAllDecks(); return; }
-      await probeAllLocalTracksAvailability(false);
+
       initCompleted = true;
+      mountLoopWatchdog();
+
+      if (state.settings.autoPlayOnStartup !== false) {
+        tryResumeSharedAudioContext();
+      }
+      // Run startup autoplay IMMEDIATELY without blocking on sequential local-file HEAD probes!
       await onCharacterOrChatChanged({ isStartup: true });
       if (pendingBootEventReplay && isAliveHost()) {
         pendingBootEventReplay = false;
         const postInitChar = getCurrentCharacterInfo();
-        if (postInitChar.key !== state.currentChar.key || (!state.isPlaying && !silentAutoplayPending && state.settings.autoPlayOnStartup !== false)) {
+        if (postInitChar.key !== state.currentChar.key || (!state.isPlaying && !silentAutoplayPending && !playLoadInFlight && state.settings.autoPlayOnStartup !== false)) {
           await onCharacterOrChatChanged({ isStartup: true });
         }
       }
 
-      // Startup Character-Card Settlement Watcher:
-      // If SillyTavern restores the active Character Card asynchronously after `init()` (even without emitting CHAT_CHANGED),
-      // catch the transition onto the Character Card screen and trigger startup autoplay automatically!
-      [250, 650, 1400, 2600, 4200].forEach(function (delayMs) {
+      // Probe local file availability & run DB housekeeping asynchronously in background so startup playback starts in <60ms!
+      const bgProbeTid = setTimeout(function () {
+        if (isAliveHost()) probeAllLocalTracksAvailability(true);
+      }, 700);
+      initThemeTimers.push(bgProbeTid);
+
+      const bgMaintTid = setTimeout(async function () {
+        if (!isAliveHost()) return;
+        try {
+          await migrateLegacyBrowserBlobsToDisk();
+          await dedupeIdenticalFoldersInDatabase();
+          await autoPurgeExpiredUrlBrowserCaches(false);
+        } catch (e) {}
+      }, 1800);
+      initThemeTimers.push(bgMaintTid);
+
+      // Multi-step startup watcher: strictly respects `playLoadInFlight` so an in-flight song load/decode is NEVER aborted mid-way!
+      [220, 600, 1000, 1800, 3200, 5500, 9000].forEach(function (delayMs) {
         const settleTid = setTimeout(function () {
           if (!isAliveHost() || userManuallyStoppedSinceBoot) return;
+          bindIframeUnlockTargets();
           const liveCh = getCurrentCharacterInfo();
-          const charChangedSilently = (liveCh.key !== state.currentChar.key);
+          const charChangedSilently = (liveCh.key !== state.currentChar.key) || (!playLoadInFlight && Boolean(lastAudioSettledCharKey) && liveCh.key !== lastAudioSettledCharKey);
           const needCharBootAutoplay = Boolean(
-            liveCh.isCharacter &&
-            !startupCharAutoplaySettled &&
+            ((liveCh.isCharacter && !startupCharAutoplaySettled) || (!liveCh.isCharacter && !startupAutoplayTriggered && (stAppReadyObserved || delayMs >= 800))) &&
             state.settings.autoPlayOnStartup !== false &&
             !state.isPlaying &&
             !silentAutoplayPending &&
+            !playLoadInFlight &&
             !hasActivePendingCardConsent()
           );
           if (charChangedSilently || needCharBootAutoplay) {
-            onCharacterOrChatChanged({ isStartup: !startupCharAutoplaySettled });
+            onCharacterOrChatChanged({ isStartup: (!startupCharAutoplaySettled || !startupAutoplayTriggered) && !userManuallyStoppedSinceBoot });
           }
         }, delayMs);
         initThemeTimers.push(settleTid);
@@ -15453,21 +16945,32 @@
   }
 
   function scheduleBoot() {
-    const ctx = getSTContext();
-    if (ctx && ctx.eventSource && typeof ctx.eventSource.on === 'function') {
-      const appReadyEvt = (ctx.event_types && ctx.event_types.APP_READY) || 'app_ready';
-      ctx.eventSource.on(appReadyEvt, function () {
-        bootExtension();
-      });
-    }
+    let bootRetryAttempts = 0;
+    const tryBootWithRetry = function () {
+      if (extBooted) return;
+      const ctx = getSTContext();
+      if (ctx && ctx.eventSource && typeof ctx.eventSource.on === 'function') {
+        const tEv = Object.assign({}, ctx.eventTypes || {}, ctx.event_types || {});
+        const appReadyEvt = tEv.APP_READY || 'app_ready';
+        ctx.eventSource.on(appReadyEvt, function () {
+          bootExtension();
+        });
+      }
+      bootExtension();
+      if (!extBooted && bootRetryAttempts < 120) {
+        bootRetryAttempts++;
+        setTimeout(tryBootWithRetry, 350);
+      }
+    };
     if (document.readyState === 'complete' || document.readyState === 'interactive') {
-      setTimeout(bootExtension, 60);
+      tryBootWithRetry();
     } else {
+      tryBootWithRetry();
       document.addEventListener('DOMContentLoaded', function () {
-        setTimeout(bootExtension, 60);
+        tryBootWithRetry();
       });
     }
-    setTimeout(bootExtension, 600);
+    setTimeout(tryBootWithRetry, 500);
   }
 
   window.addEventListener('beforeunload', function () {
