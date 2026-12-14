@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '7.6.3';
+  const VERSION = '7.6.4';
   const BUILTIN_EXT_GITHUB_REPO_URL = 'https://github.com/nairufirst/st-apple-miao-musicbox';
 
   // Req 一: Proactively intercept Chrome's automatic PWA "Install SillyTavern" mini-infobar/banner while our plugin is active
@@ -1813,11 +1813,20 @@
 
     async function saveTrackMeta(meta) {
       if (!meta || !meta.id) throw new Error('曲目缺少有效 id，拒绝写入');
+      if (suppressServerSyncWriteDepth === 0) {
+        meta.updatedAt = Math.max(Date.now(), Number(meta.updatedAt) || 0);
+        delete pendingDeletedTrackTombstones[meta.id];
+      }
       const db = await open();
       return new Promise(function (resolve, reject) {
         const tx = db.transaction('tracks', 'readwrite');
         tx.objectStore('tracks').put(meta);
-        tx.oncomplete = function () { resolve(meta); };
+        tx.oncomplete = function () {
+          if (suppressServerSyncWriteDepth === 0) {
+            scheduleServerLibraryBackupSync(false);
+          }
+          resolve(meta);
+        };
         tx.onerror = function () {
           if (tx.error && tx.error.name === 'QuotaExceededError') warnDbFallbackOnce(tx.error);
           reject(tx.error);
@@ -1828,6 +1837,7 @@
     async function updateTrackMeta(trackId, mutatorFn) {
       if (!trackId || typeof mutatorFn !== 'function') return null;
       const db = await open();
+      let meaningfulMetaChanged = false;
       return new Promise(function (resolve, reject) {
         const tx = db.transaction('tracks', 'readwrite');
         const store = tx.objectStore('tracks');
@@ -1836,12 +1846,33 @@
         req.onsuccess = function () {
           const cur = req.result;
           if (!cur) return;
+          const beforeSnap = JSON.stringify({
+            t: cur.title, m: cur.mood, k: cur.keywords, s: cur.sceneRule,
+            g: cur.gainPct, st: cur.startSec, d: cur.isDefault, u: cur.url,
+            ou: cur.originalUrl, sp: cur.serverPath, sf: cur.serverFileName,
+            o: cur.order, ck: cur.charKey, cn: cur.charName, pc: cur.playCount
+          });
           const res = mutatorFn(cur);
           if (res === false) return;
           updated = (res && typeof res === 'object' && res.id === trackId) ? res : cur;
+          const afterSnap = JSON.stringify({
+            t: updated.title, m: updated.mood, k: updated.keywords, s: updated.sceneRule,
+            g: updated.gainPct, st: updated.startSec, d: updated.isDefault, u: updated.url,
+            ou: updated.originalUrl, sp: updated.serverPath, sf: updated.serverFileName,
+            o: updated.order, ck: updated.charKey, cn: updated.charName, pc: updated.playCount
+          });
+          if (beforeSnap !== afterSnap && suppressServerSyncWriteDepth === 0) {
+            meaningfulMetaChanged = true;
+            updated.updatedAt = Math.max(Date.now(), (Number(updated.updatedAt) || 0) + 1);
+          }
           store.put(updated);
         };
-        tx.oncomplete = function () { resolve(updated); };
+        tx.oncomplete = function () {
+          if (meaningfulMetaChanged && suppressServerSyncWriteDepth === 0) {
+            scheduleServerLibraryBackupSync(false);
+          }
+          resolve(updated);
+        };
         tx.onerror = function () {
           if (tx.error && tx.error.name === 'QuotaExceededError') warnDbFallbackOnce(tx.error);
           reject(tx.error);
@@ -1925,12 +1956,21 @@
     }
 
     async function deleteTrackRecord(trackId) {
+      if (trackId && suppressServerSyncWriteDepth === 0) {
+        pendingDeletedTrackTombstones[String(trackId)] = Date.now();
+        explicitTrackDeletionInSession = true;
+      }
       const db = await open();
       return new Promise(function (resolve, reject) {
         const tx = db.transaction(['tracks', 'blobs'], 'readwrite');
         tx.objectStore('tracks').delete(trackId);
         tx.objectStore('blobs').delete(trackId);
-        tx.oncomplete = function () { resolve(); };
+        tx.oncomplete = function () {
+          if (suppressServerSyncWriteDepth === 0) {
+            scheduleServerLibraryBackupSync(true);
+          }
+          resolve();
+        };
         tx.onerror = function () { reject(tx.error); };
       });
     }
@@ -1953,11 +1993,31 @@
 
     async function setSetting(key, value) {
       try {
+        if (suppressServerSyncWriteDepth === 0 && key === 'custom_folders_v3' && Array.isArray(value)) {
+          const nextIds = new Set(value.map(function (f) { return f && f.id ? String(f.id) : ''; }).filter(Boolean));
+          knownLocalCustomFolderIds.forEach(function (oldId) {
+            if (!nextIds.has(oldId)) {
+              pendingDeletedFolderTombstones[oldId] = Date.now();
+            }
+          });
+          nextIds.forEach(function (nid) {
+            delete pendingDeletedFolderTombstones[nid];
+          });
+          knownLocalCustomFolderIds = nextIds;
+        }
         const db = await open();
         return await new Promise(function (resolve) {
           const tx = db.transaction('settings', 'readwrite');
           tx.objectStore('settings').put({ key: key, value: value });
-          tx.oncomplete = function () { resolve(); };
+          tx.oncomplete = function () {
+            if (suppressServerSyncWriteDepth === 0 && isServerSyncedSettingKey(key)) {
+              if (key === 'player_settings') {
+                lastLocalPlayerSettingsSavedAt = Date.now();
+              }
+              scheduleServerLibraryBackupSync(false);
+            }
+            resolve();
+          };
           tx.onerror = function () {
             if (tx.error && tx.error.name === 'QuotaExceededError') warnDbFallbackOnce(tx.error);
             resolve();
@@ -1972,7 +2032,12 @@
         return await new Promise(function (resolve) {
           const tx = db.transaction('settings', 'readwrite');
           tx.objectStore('settings').delete(key);
-          tx.oncomplete = function () { resolve(); };
+          tx.oncomplete = function () {
+            if (suppressServerSyncWriteDepth === 0 && isServerSyncedSettingKey(key)) {
+              scheduleServerLibraryBackupSync(false);
+            }
+            resolve();
+          };
           tx.onerror = function () { resolve(); };
         });
       } catch (e) {}
@@ -1994,6 +2059,439 @@
       deleteSetting: deleteSetting
     };
   })();
+
+  // ==================== SillyTavern Server-Side `extensionSettings` Playlist & Settings Auto-Sync (v7.6.4) ====================
+  const SERVER_SYNC_MAX_TRACKS = 2500;
+  let serverSyncInitialReconciled = false;
+  let suppressServerSyncWriteDepth = 0;
+  let serverSyncDebounceTimer = null;
+  let serverSyncPendingExplicitEmpty = false;
+  let explicitTrackDeletionInSession = false;
+  let lastLocalPlayerSettingsSavedAt = 0;
+  let knownLocalCustomFolderIds = new Set();
+  const pendingDeletedTrackTombstones = Object.create(null);
+  const pendingDeletedFolderTombstones = Object.create(null);
+
+  function isServerSyncedSettingKey(key) {
+    if (!key || typeof key !== 'string') return false;
+    return (
+      key === 'custom_folders_v3' ||
+      key === 'char_bound_folders_v1' ||
+      key === 'builtin_folder_overrides_scoped_v32' ||
+      key === 'deleted_builtin_folders_scoped_v1' ||
+      key === 'player_settings' ||
+      key === 'last_played_track_id_v1'
+    );
+  }
+
+  function sanitizeTombstoneMap(rawMap, maxEntries) {
+    const out = Object.create(null);
+    if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return out;
+    const pairs = [];
+    Object.keys(rawMap).forEach(function (k) {
+      if (!k || isUnsafeObjKey(k) || k.length > 180) return;
+      const ts = Number(rawMap[k]);
+      if (Number.isFinite(ts) && ts > 0) pairs.push([k, ts]);
+    });
+    pairs.sort(function (a, b) { return b[1] - a[1]; });
+    const lim = Math.max(10, Number(maxEntries) || 300);
+    for (let i = 0; i < pairs.length && i < lim; i++) {
+      out[pairs[i][0]] = pairs[i][1];
+    }
+    return out;
+  }
+
+  function sanitizeTrackMetaForServerMirror(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+    if (!id || id.length > 180 || isUnsafeObjKey(id)) return null;
+    const diskPath = getPackTavernDiskPath(raw);
+    const cleanUrl = normalizeAudioUrl(raw.url || raw.originalUrl || '');
+    // Skip browser-only 413 fallback embedded card blobs that lack both a URL and a SillyTavern `/user/files/` path
+    if (!diskPath && !cleanUrl && raw.sourceType === 'embedded_card') {
+      return null;
+    }
+    const charKey = (!raw.charKey || isUnsafeObjKey(raw.charKey)) ? '__GLOBAL__' : String(raw.charKey).slice(0, 200);
+    const out = {
+      id: id,
+      charKey: charKey,
+      charName: String(raw.charName || '').slice(0, 140),
+      title: String(raw.title || '未命名配乐').slice(0, 200),
+      mood: String(raw.mood || 'default').slice(0, 140),
+      keywords: String(raw.keywords || '').slice(0, 800),
+      sceneRule: String(raw.sceneRule || '').slice(0, 400),
+      originType: String(raw.originType || (cleanUrl && !diskPath ? 'url' : 'local')).slice(0, 32),
+      sourceType: String(raw.sourceType || (cleanUrl && !diskPath ? 'url' : 'local_file')).slice(0, 32),
+      url: String(raw.url || '').slice(0, 2048),
+      originalUrl: String(raw.originalUrl || '').slice(0, 2048),
+      serverFileName: String(raw.serverFileName || '').slice(0, 220),
+      serverPath: String(raw.serverPath || '').slice(0, 320),
+      localFileName: String(raw.localFileName || '').slice(0, 180),
+      localRelPath: String(raw.localRelPath || '').slice(0, 260),
+      hasFileHandle: false,
+      fromEmbeddedCard: Boolean(raw.fromEmbeddedCard),
+      sharedBlobId: String(raw.sharedBlobId || '').slice(0, 180),
+      favOriginTrackId: String(raw.favOriginTrackId || '').slice(0, 180),
+      favFromCharName: String(raw.favFromCharName || '').slice(0, 140),
+      gainPct: Number.isFinite(Number(raw.gainPct)) ? Math.max(15, Math.min(180, Number(raw.gainPct))) : 100,
+      startSec: Number.isFinite(Number(raw.startSec)) ? Math.max(0, Math.min(3600, Number(raw.startSec))) : 0,
+      isDefault: Boolean(raw.isDefault),
+      mime: safeImportedMime(raw.mime || 'audio/mpeg'),
+      size: Math.max(0, Number(raw.size) || 0),
+      order: Number.isFinite(Number(raw.order)) ? Number(raw.order) : 0,
+      addedAt: Number(raw.addedAt) || 0,
+      updatedAt: Number(raw.updatedAt) || Number(raw.addedAt) || 0,
+      playCount: Math.max(0, Number(raw.playCount) || 0),
+      lastPlayedAt: Math.max(0, Number(raw.lastPlayedAt) || 0),
+      browserCached: false,
+      browserCacheBytes: 0,
+      browserCachePct: 0,
+      autoCached: false
+    };
+    return out;
+  }
+
+  function computeServerSyncTrackSignature(t) {
+    if (!t) return '';
+    const scope = (!t.charKey || isUnsafeObjKey(t.charKey)) ? '__GLOBAL__' : String(t.charKey);
+    const diskP = getPackTavernDiskPath(t);
+    if (diskP) return scope + '@@disk:' + diskP;
+    const normU = normalizeAudioUrl(t.url || t.originalUrl || '');
+    if (normU) return scope + '@@url:' + normU;
+    return scope + '@@local:' + String(t.localFileName || '') + ':' + String(t.title || '');
+  }
+
+  function hasNonEmptyServerLibraryBackup() {
+    const ctx = getSTContext();
+    if (!ctx || !ctx.extensionSettings) return false;
+    const cfg = getExtensionConfig();
+    const snap = cfg && cfg.serverLibrarySyncV1;
+    return Boolean(snap && Array.isArray(snap.tracks) && snap.tracks.length > 0);
+  }
+
+  async function flushServerLibraryBackupSyncNow(allowExplicitEmpty) {
+    try {
+      const ctx = getSTContext();
+      if (!ctx || !ctx.extensionSettings) return false;
+      if (!serverSyncInitialReconciled) return false;
+
+      const cfg = getExtensionConfig();
+      const prevSnap = (cfg && cfg.serverLibrarySyncV1 && typeof cfg.serverLibrarySyncV1 === 'object')
+        ? cfg.serverLibrarySyncV1
+        : null;
+      const localTracks = await DB.getAllTracks();
+
+      // CRITICAL ANTI-EMPTY-OVERWRITE GUARD:
+      // Never allow an empty browser IndexedDB to wipe a non-empty SillyTavern server playlist unless the user explicitly deleted the last track in this session!
+      const canConfirmEmpty = Boolean(allowExplicitEmpty || explicitTrackDeletionInSession);
+      if (localTracks.length === 0 && prevSnap && Array.isArray(prevSnap.tracks) && prevSnap.tracks.length > 0 && !canConfirmEmpty) {
+        return false;
+      }
+
+      const persistedTombs = (await DB.getSetting('server_sync_tombstones_v1', null)) || {};
+      const mergedTrackTombs = sanitizeTombstoneMap(
+        Object.assign({}, prevSnap && prevSnap.deletedTrackIds, persistedTombs.tracks, pendingDeletedTrackTombstones),
+        350
+      );
+      const mergedFolderTombs = sanitizeTombstoneMap(
+        Object.assign({}, prevSnap && prevSnap.deletedFolderIds, persistedTombs.folders, pendingDeletedFolderTombstones),
+        200
+      );
+
+      const cleanTracks = [];
+      for (let i = 0; i < localTracks.length && cleanTracks.length < SERVER_SYNC_MAX_TRACKS; i++) {
+        const sanitized = sanitizeTrackMetaForServerMirror(localTracks[i]);
+        if (sanitized) {
+          delete mergedTrackTombs[sanitized.id];
+          cleanTracks.push(sanitized);
+        }
+      }
+
+      const customFolders = ((await DB.getSetting('custom_folders_v3', [])) || []).filter(function (cf) {
+        return cf && typeof cf === 'object' && typeof cf.id === 'string' && !isUnsafeObjKey(cf.id);
+      }).slice(0, 300);
+      customFolders.forEach(function (cf) { delete mergedFolderTombs[cf.id]; });
+
+      const charBoundFolders = (await DB.getSetting('char_bound_folders_v1', {})) || {};
+      const builtinOverridesScoped = sanitizeBuiltinOverridesMap((await DB.getSetting('builtin_folder_overrides_scoped_v32', {})) || {});
+      const deletedBuiltinsScoped = (await DB.getSetting('deleted_builtin_folders_scoped_v1', {})) || {};
+      const playerSettings = await DB.getSetting('player_settings', null);
+      const lastPlayedTrackId = String((await DB.getSetting('last_played_track_id_v1', '')) || '').slice(0, 180);
+
+      suppressServerSyncWriteDepth++;
+      try {
+        await DB.setSetting('server_sync_tombstones_v1', {
+          tracks: mergedTrackTombs,
+          folders: mergedFolderTombs
+        });
+      } finally {
+        suppressServerSyncWriteDepth--;
+      }
+
+      const prevSettingsTs = Number(prevSnap && prevSnap.settingsUpdatedAt) || 0;
+      const nextSettingsTs = lastLocalPlayerSettingsSavedAt > 0
+        ? Math.max(lastLocalPlayerSettingsSavedAt, prevSettingsTs)
+        : (prevSettingsTs || Date.now());
+
+      cfg.serverLibrarySyncV1 = {
+        schemaVersion: 1,
+        updatedAt: Date.now(),
+        explicitEmptyConfirmed: Boolean(cleanTracks.length === 0 && canConfirmEmpty),
+        tracks: cleanTracks,
+        customFolders: customFolders,
+        charBoundFolders: charBoundFolders,
+        builtinOverridesScoped: builtinOverridesScoped,
+        deletedBuiltinsScoped: deletedBuiltinsScoped,
+        playerSettings: (playerSettings && typeof playerSettings === 'object') ? playerSettings : null,
+        settingsUpdatedAt: nextSettingsTs,
+        lastPlayedTrackId: lastPlayedTrackId,
+        deletedTrackIds: mergedTrackTombs,
+        deletedFolderIds: mergedFolderTombs
+      };
+      saveExtensionConfig();
+      return true;
+    } catch (e) {
+      console.warn('[苹果喵音乐盒] 同步歌单至酒馆后台配置失败:', e);
+      return false;
+    }
+  }
+
+  function scheduleServerLibraryBackupSync(allowExplicitEmpty) {
+    if (suppressServerSyncWriteDepth > 0 || !serverSyncInitialReconciled) return;
+    if (allowExplicitEmpty) serverSyncPendingExplicitEmpty = true;
+    if (serverSyncDebounceTimer) clearTimeout(serverSyncDebounceTimer);
+    serverSyncDebounceTimer = setTimeout(function () {
+      const allowEmpty = serverSyncPendingExplicitEmpty;
+      serverSyncPendingExplicitEmpty = false;
+      serverSyncDebounceTimer = null;
+      flushServerLibraryBackupSyncNow(allowEmpty);
+    }, 450);
+  }
+
+  async function reconcileServerAndLocalLibrarySync() {
+    const ctx = getSTContext();
+    if (!ctx || !ctx.extensionSettings) {
+      return { ready: false, restoredTracks: 0, pushedToServer: false };
+    }
+    const cfg = getExtensionConfig();
+    const serverSnap = (cfg && cfg.serverLibrarySyncV1 && typeof cfg.serverLibrarySyncV1 === 'object')
+      ? cfg.serverLibrarySyncV1
+      : null;
+
+    const localTracks = await DB.getAllTracks();
+    const localCustoms = (await DB.getSetting('custom_folders_v3', [])) || [];
+    knownLocalCustomFolderIds = new Set(localCustoms.map(function (f) { return f && f.id ? String(f.id) : ''; }).filter(Boolean));
+    const localTombsRaw = (await DB.getSetting('server_sync_tombstones_v1', null)) || {};
+
+    const mergedTrackTombs = sanitizeTombstoneMap(
+      Object.assign({}, serverSnap && serverSnap.deletedTrackIds, localTombsRaw.tracks, pendingDeletedTrackTombstones),
+      350
+    );
+    const mergedFolderTombs = sanitizeTombstoneMap(
+      Object.assign({}, serverSnap && serverSnap.deletedFolderIds, localTombsRaw.folders, pendingDeletedFolderTombstones),
+      200
+    );
+
+    const rawServerTracks = (serverSnap && Array.isArray(serverSnap.tracks)) ? serverSnap.tracks : [];
+    const serverTracks = [];
+    for (let i = 0; i < rawServerTracks.length && serverTracks.length < SERVER_SYNC_MAX_TRACKS; i++) {
+      const cleanSt = sanitizeTrackMetaForServerMirror(rawServerTracks[i]);
+      if (cleanSt) serverTracks.push(cleanSt);
+    }
+
+    let restoredTracksCount = 0;
+    let updatedLocalTracksCount = 0;
+    let deletedLocalByTombstoneCount = 0;
+    let localFoldersChanged = false;
+    let needPushMergedToServer = false;
+    const wasBrandNewEmptyLocal = (localTracks.length === 0 && serverTracks.length > 0);
+
+    suppressServerSyncWriteDepth++;
+    try {
+      const localById = new Map();
+      const localBySig = new Map();
+
+      for (let li = 0; li < localTracks.length; li++) {
+        const lt = localTracks[li];
+        if (!lt || !lt.id) continue;
+        const ltStamp = Math.max(Number(lt.updatedAt) || 0, Number(lt.addedAt) || 0);
+        const delTs = Number(mergedTrackTombs[lt.id]) || 0;
+        if (delTs > 0 && delTs >= ltStamp) {
+          await DB.deleteTrackRecord(lt.id);
+          deletedLocalByTombstoneCount++;
+          continue;
+        }
+        localById.set(lt.id, lt);
+        const sig = computeServerSyncTrackSignature(lt);
+        if (sig) localBySig.set(sig, lt);
+      }
+
+      const serverIds = new Set();
+      for (let si = 0; si < serverTracks.length; si++) {
+        const st = serverTracks[si];
+        serverIds.add(st.id);
+        const stStamp = Math.max(Number(st.updatedAt) || 0, Number(st.addedAt) || 0);
+        const delTs = Number(mergedTrackTombs[st.id]) || 0;
+        if (delTs > 0 && delTs >= stStamp) {
+          needPushMergedToServer = true;
+          continue;
+        }
+        const existingById = localById.get(st.id);
+        const stSig = computeServerSyncTrackSignature(st);
+        const existingBySig = (!existingById && stSig) ? localBySig.get(stSig) : null;
+
+        if (!existingById && !existingBySig) {
+          await DB.saveTrackMeta(st);
+          localById.set(st.id, st);
+          if (stSig) localBySig.set(stSig, st);
+          restoredTracksCount++;
+        } else if (existingById) {
+          const locStamp = Math.max(Number(existingById.updatedAt) || 0, Number(existingById.addedAt) || 0);
+          if (stStamp > locStamp) {
+            const mergedRec = Object.assign({}, existingById, st, {
+              browserCached: Boolean(existingById.browserCached),
+              browserCacheBytes: Number(existingById.browserCacheBytes) || 0,
+              browserCachePct: Number(existingById.browserCachePct) || 0,
+              autoCached: Boolean(existingById.autoCached),
+              playCount: Math.max(Number(existingById.playCount) || 0, Number(st.playCount) || 0),
+              lastPlayedAt: Math.max(Number(existingById.lastPlayedAt) || 0, Number(st.lastPlayedAt) || 0)
+            });
+            await DB.saveTrackMeta(mergedRec);
+            updatedLocalTracksCount++;
+          } else if (locStamp > stStamp) {
+            needPushMergedToServer = true;
+          }
+        }
+      }
+
+      // Check if local browser has tracks that are NOT on the server yet (e.g., old browser opening for first time on v7.6.4!)
+      localById.forEach(function (_trk, tid) {
+        if (!serverIds.has(tid)) {
+          needPushMergedToServer = true;
+        }
+      });
+
+      // Union-merge custom folders (respecting folder deletion tombstones)
+      const serverCustoms = (serverSnap && Array.isArray(serverSnap.customFolders)) ? serverSnap.customFolders : [];
+      if (serverCustoms.length > 0 || Object.keys(mergedFolderTombs).length > 0) {
+        const folderMap = new Map();
+        localCustoms.forEach(function (lf) {
+          if (!lf || !lf.id || isUnsafeObjKey(lf.id)) return;
+          if (mergedFolderTombs[lf.id]) {
+            localFoldersChanged = true;
+            return;
+          }
+          folderMap.set(lf.id, lf);
+        });
+        serverCustoms.forEach(function (sf) {
+          if (!sf || typeof sf !== 'object' || typeof sf.id !== 'string' || !sf.id || isUnsafeObjKey(sf.id)) return;
+          if (mergedFolderTombs[sf.id]) {
+            needPushMergedToServer = true;
+            return;
+          }
+          if (!folderMap.has(sf.id)) {
+            folderMap.set(sf.id, {
+              id: String(sf.id).slice(0, 160),
+              label: String(sf.label || '自定义分类').slice(0, 48),
+              color: safeCssColor(sf.color, '#a78bfa'),
+              scopeKey: sanitizeScopeKey(sf.scopeKey, '__GLOBAL__'),
+              builtin: false,
+              keywords: String(sf.keywords || '').slice(0, 800)
+            });
+            localFoldersChanged = true;
+          }
+        });
+        if (localFoldersChanged) {
+          const mergedCustomArr = Array.from(folderMap.values());
+          await DB.setSetting('custom_folders_v3', mergedCustomArr);
+          knownLocalCustomFolderIds = new Set(mergedCustomArr.map(function (f) { return f.id; }));
+        }
+        if (folderMap.size > serverCustoms.length) {
+          needPushMergedToServer = true;
+        }
+      } else if (localCustoms.length > 0 && !serverSnap) {
+        needPushMergedToServer = true;
+      }
+
+      // Merge scoped folder bindings, builtin overrides, and deleted builtins when server has data
+      if (serverSnap) {
+        if (serverSnap.charBoundFolders && typeof serverSnap.charBoundFolders === 'object' && !Array.isArray(serverSnap.charBoundFolders)) {
+          const curBound = (await DB.getSetting('char_bound_folders_v1', {})) || {};
+          let boundChanged = false;
+          Object.keys(serverSnap.charBoundFolders).forEach(function (ck) {
+            if (!ck || isUnsafeObjKey(ck)) return;
+            if (!Array.isArray(curBound[ck]) && Array.isArray(serverSnap.charBoundFolders[ck])) {
+              curBound[ck] = serverSnap.charBoundFolders[ck].slice(0, 100);
+              boundChanged = true;
+            }
+          });
+          if (boundChanged) await DB.setSetting('char_bound_folders_v1', curBound);
+        }
+
+        if (serverSnap.builtinOverridesScoped && typeof serverSnap.builtinOverridesScoped === 'object') {
+          const curOv = sanitizeBuiltinOverridesMap((await DB.getSetting('builtin_folder_overrides_scoped_v32', {})) || {});
+          const srvOv = sanitizeBuiltinOverridesMap(serverSnap.builtinOverridesScoped);
+          let ovChanged = false;
+          Object.keys(srvOv).forEach(function (sk) {
+            if (!curOv[sk]) {
+              curOv[sk] = srvOv[sk];
+              ovChanged = true;
+            }
+          });
+          if (ovChanged) await DB.setSetting('builtin_folder_overrides_scoped_v32', curOv);
+        }
+
+        if (serverSnap.deletedBuiltinsScoped && typeof serverSnap.deletedBuiltinsScoped === 'object' && !Array.isArray(serverSnap.deletedBuiltinsScoped)) {
+          const curDelB = (await DB.getSetting('deleted_builtin_folders_scoped_v1', {})) || {};
+          let delBChanged = false;
+          Object.keys(serverSnap.deletedBuiltinsScoped).forEach(function (sk) {
+            if (!sk || isUnsafeObjKey(sk)) return;
+            if (!Array.isArray(curDelB[sk]) && Array.isArray(serverSnap.deletedBuiltinsScoped[sk])) {
+              curDelB[sk] = serverSnap.deletedBuiltinsScoped[sk].slice(0, 30);
+              delBChanged = true;
+            }
+          });
+          if (delBChanged) await DB.setSetting('deleted_builtin_folders_scoped_v1', curDelB);
+        }
+
+        const localSavedSettings = await DB.getSetting('player_settings', null);
+        if (!localSavedSettings && serverSnap.playerSettings && typeof serverSnap.playerSettings === 'object') {
+          await DB.setSetting('player_settings', serverSnap.playerSettings);
+        }
+
+        const localLastId = await DB.getSetting('last_played_track_id_v1', '');
+        if (!localLastId && serverSnap.lastPlayedTrackId) {
+          await DB.setSetting('last_played_track_id_v1', String(serverSnap.lastPlayedTrackId).slice(0, 180));
+        }
+      }
+
+      await DB.setSetting('server_sync_tombstones_v1', {
+        tracks: mergedTrackTombs,
+        folders: mergedFolderTombs
+      });
+    } finally {
+      suppressServerSyncWriteDepth--;
+    }
+
+    serverSyncInitialReconciled = true;
+    if (!serverSnap || needPushMergedToServer) {
+      await flushServerLibraryBackupSyncNow(false);
+    }
+
+    if (wasBrandNewEmptyLocal && restoredTracksCount > 0) {
+      setTimeout(function () {
+        notify('☁️ 已从酒馆后台自动同步恢复 ' + restoredTracksCount + ' 首歌曲与分类配置', 'success');
+      }, 260);
+    }
+
+    return {
+      ready: true,
+      restoredTracks: restoredTracksCount,
+      updatedTracks: updatedLocalTracksCount,
+      deletedByTombstone: deletedLocalByTombstoneCount,
+      pushedToServer: Boolean(!serverSnap || needPushMergedToServer)
+    };
+  }
 
   // ==================== SillyTavern Backend Disk File Storage (`user/files/`) ====================
   function blobToBase64(blob) {
@@ -4997,6 +5495,18 @@
         return globalTracks;
       }
 
+      if (isManualTrackSelectionLockedForChar(charInfo) && manualSelectedTrackLock) {
+        if (manualSelectedTrackLock.trackScopeKey === '__GLOBAL__' && !state.settings.includeGlobalFoldersInChar) {
+          if (globalTracks.length > 0) return globalTracks;
+        } else if (manualSelectedTrackLock.trackScopeKey && manualSelectedTrackLock.trackScopeKey !== '__GLOBAL__' && manualSelectedTrackLock.trackScopeKey !== charInfo.key) {
+          const lockedCardTracks = list.filter(function (t) { return t && t.charKey === manualSelectedTrackLock.trackScopeKey; });
+          if (lockedCardTracks.length > 0) {
+            const lockedFolders = getFoldersVisibleForScope(buildFoldersForScopeSync(manualSelectedTrackLock.trackScopeKey), manualSelectedTrackLock.trackScopeKey, state.charBoundFoldersMap, lockedCardTracks);
+            return sortCharTracksList(lockedCardTracks, lockedFolders);
+          }
+        }
+      }
+
       if (charTracks.length > 0) {
         if (state.settings.includeGlobalFoldersInChar && globalTracks.length > 0) {
           return charTracks.concat(globalTracks);
@@ -5107,6 +5617,56 @@
     let unhookBgVisibility = null;
     let backgroundResumePending = false;
     let inFlightTargetTrack = null;
+    let manualSelectedTrackLock = null; // { hostCharKey: string, trackId: string, trackScopeKey: string }
+
+    const USER_MANUAL_PICK_REASONS = new Set([
+      '手动点播',
+      '楼层回听',
+      '手动切歌',
+      '随机切歌',
+      '上一首',
+      '开始播放',
+      '导入试听',
+      '恢复本地播放',
+      '外链试听',
+      '更新直链',
+      '更换本地音频',
+      '切换全局音乐：通用',
+      '切换角色音乐'
+    ]);
+
+    const AUTO_CONTINUATION_KEEP_LOCK_REASONS = new Set([
+      '列表连播',
+      '随机续播',
+      '分类循环',
+      '单曲循环',
+      '跳过失败歌曲',
+      '失败自动回播',
+      '自动衔接下一首',
+      '源文件已恢复'
+    ]);
+
+    function setManualTrackSelectionLock(track, hostCharOverride) {
+      if (!track || !track.id) return;
+      const liveCh = hostCharOverride || getCurrentCharacterInfo();
+      manualSelectedTrackLock = {
+        hostCharKey: (liveCh && liveCh.key) ? liveCh.key : '__GLOBAL__',
+        trackId: track.id,
+        trackScopeKey: (!track.charKey || isUnsafeObjKey(track.charKey)) ? '__GLOBAL__' : track.charKey
+      };
+    }
+
+    function isManualTrackSelectionLockedForChar(charObj) {
+      if (!manualSelectedTrackLock || userManuallyStoppedSinceBoot) return false;
+      const ch = charObj || getCurrentCharacterInfo();
+      if (!ch || manualSelectedTrackLock.hostCharKey !== ch.key) return false;
+      const activeTrk = inFlightTargetTrack || state.currentTrack;
+      if (!activeTrk) return false;
+      return Boolean(
+        activeTrk.id === manualSelectedTrackLock.trackId ||
+        ((activeTrk.charKey || '__GLOBAL__') === manualSelectedTrackLock.trackScopeKey)
+      );
+    }
 
     function findPreferredCharacterTrackIfStuckOnGlobalSync() {
       if (userManuallyStoppedSinceBoot) return null;
@@ -5114,6 +5674,7 @@
       if (state.viewScopeKey === '__GLOBAL__') return null;
       const liveCh = getCurrentCharacterInfo();
       if (!liveCh || !liveCh.isCharacter) return null;
+      if (isManualTrackSelectionLockedForChar(liveCh)) return null;
       const checkTrk = inFlightTargetTrack || state.currentTrack;
       if (checkTrk && (checkTrk.charKey || '__GLOBAL__') === liveCh.key) return null;
       if (checkTrk && liveCh.name && checkTrk.charName === liveCh.name && checkTrk.charKey !== '__GLOBAL__') return null;
@@ -5140,6 +5701,7 @@
     function needsCharacterScopeHandoffBeforeUnlockSync() {
       if (userManuallyStoppedSinceBoot) return false;
       const liveCh = getCurrentCharacterInfo();
+      if (isManualTrackSelectionLockedForChar(liveCh)) return false;
       if (liveCh && liveCh.isCharacter && inFlightCharSwitchKey !== liveCh.key && (!state.currentChar || state.currentChar.key !== liveCh.key)) {
         return true;
       }
@@ -6809,6 +7371,15 @@
       const mySwitchToken = ++playSwitchToken;
       playLoadInFlight = true;
       inFlightTargetTrack = track;
+      if (reason && USER_MANUAL_PICK_REASONS.has(reason)) {
+        setManualTrackSelectionLock(track);
+      } else if (reason && AUTO_CONTINUATION_KEEP_LOCK_REASONS.has(reason) && manualSelectedTrackLock && manualSelectedTrackLock.hostCharKey === getCurrentCharacterInfo().key) {
+        setManualTrackSelectionLock(track);
+      } else if (reason && (reason === '剧情指令' || reason === '状态栏联动' || String(reason).indexOf('剧情感应') === 0)) {
+        if (manualSelectedTrackLock && manualSelectedTrackLock.hostCharKey === getCurrentCharacterInfo().key) {
+          setManualTrackSelectionLock(track);
+        }
+      }
       try {
         pausedByBackground = false;
         backgroundResumePending = false;
@@ -6996,6 +7567,7 @@
     }
 
     function stopPlayback(fade) {
+      manualSelectedTrackLock = null;
       stopPlaybackInternal(fade, true);
     }
 
@@ -7973,7 +8545,7 @@
       }
     }
 
-    async function inspectLatestMessageAndSwitch(_isNewAiTurn) {
+    async function inspectLatestMessageAndSwitch(isNewAiTurn) {
       try {
         decorateChatMessageTags();
         const ctx = getSTContext();
@@ -7983,6 +8555,10 @@
             return;
           }
           state.lastKnownMsgCount = ctx.chat.length;
+        }
+        // If user manually selected a song in this character chat, do NOT let old already-rendered floors override it on UI reload/open!
+        if (!isNewAiTurn && isManualTrackSelectionLockedForChar(getCurrentCharacterInfo()) && (state.isPlaying || wantPlaying || silentAutoplayPending)) {
+          return;
         }
 
         // Only judge the newest AI message (never a user / system message).
@@ -8051,6 +8627,13 @@
       // Compare against `lastAudioSettledCharKey` (NOT `state.currentChar`), so if a 2nd CHAT_CHANGED / watchdog / modal event
       // cancels an in-flight character switch mid-await, the 2nd call STILL knows we haven't switched audio to `nextChar` yet!
       const isSameCharReload = Boolean(!isStartupBoot && prevSettledKey && nextChar.key === prevSettledKey);
+      if (manualSelectedTrackLock && manualSelectedTrackLock.hostCharKey !== nextChar.key) {
+        if (state.settings.autoPlayOnCharSwitch || (state.currentTrack && state.currentTrack.charKey && state.currentTrack.charKey !== '__GLOBAL__')) {
+          manualSelectedTrackLock = null;
+        } else {
+          manualSelectedTrackLock.hostCharKey = nextChar.key;
+        }
+      }
       if (!isSameCharReload) {
         state.pendingCardPackConsent = null;
         state.viewScopeKey = null;
@@ -8141,6 +8724,15 @@
         }
         return true;
       });
+
+      // If user manually selected a song on this character (even a Global/cross-scope song), NEVER cut it off on same-character reload!
+      if ((isSameCharReload || prevSettledKey === nextChar.key) && isManualTrackSelectionLockedForChar(nextChar) &&
+          state.currentTrack && (state.isPlaying || wantPlaying || silentAutoplayPending)) {
+        lastAudioSettledCharKey = nextChar.key;
+        if (nextChar.isCharacter) startupCharAutoplaySettled = true;
+        refreshUI();
+        return;
+      }
 
       // If CHAT_CHANGED fired on the exact same character while a valid track for THIS character is genuinely playing, keep ongoing loop!
       if (isSameCharReload && wantPlaying && state.currentTrack && !activeDeck.isPaused() &&
@@ -9694,6 +10286,9 @@
         activeDeck.releaseBuffer();
         standbyDeck.releaseBuffer();
         if (!onlyClearOfflineCacheKeepUrl) {
+          if (manualSelectedTrackLock && manualSelectedTrackLock.trackId === trackId) {
+            manualSelectedTrackLock = null;
+          }
           state.currentTrack = null;
         }
       } else {
@@ -15000,8 +15595,13 @@
           await reloadViewTracks();
           const pool = await getEffectiveBgmPool();
           syncAiDirectorPrompt(pool);
-          const lockedSingleLoop = Boolean(state.settings.loopMode === 'single' && state.currentTrack && (state.isPlaying || wantPlaying || silentAutoplayPending));
-          if (!lockedSingleLoop && pool.length > 0 && (!state.currentTrack || !pool.some(function (t) { return t.id === state.currentTrack.id; }))) {
+          const keepManualOrSingleOnTab = Boolean(
+            (userManuallyStoppedSinceBoot && !state.isPlaying && !wantPlaying) ||
+            ((state.settings.loopMode === 'single' || isManualTrackSelectionLockedForChar(state.currentChar)) &&
+             state.currentTrack &&
+             (state.isPlaying || wantPlaying || silentAutoplayPending))
+          );
+          if (!keepManualOrSingleOnTab && pool.length > 0 && (!state.currentTrack || !pool.some(function (t) { return t.id === state.currentTrack.id; }))) {
             const def = pool.find(function (t) { return t.isDefault; }) || pool[0];
             await playTrack(def, '切换角色音乐');
           }
@@ -15016,8 +15616,13 @@
           await reloadViewTracks();
           const pool = await getEffectiveBgmPool();
           syncAiDirectorPrompt(pool);
-          const lockedSingleLoop = Boolean(state.settings.loopMode === 'single' && state.currentTrack && (state.isPlaying || wantPlaying || silentAutoplayPending));
-          if (!lockedSingleLoop && pool.length > 0 && (!state.currentTrack || !pool.some(function (t) { return t.id === state.currentTrack.id; }))) {
+          const keepManualOrSingleOnTab = Boolean(
+            (userManuallyStoppedSinceBoot && !state.isPlaying && !wantPlaying) ||
+            ((state.settings.loopMode === 'single' || isManualTrackSelectionLockedForChar(state.currentChar)) &&
+             state.currentTrack &&
+             (state.isPlaying || wantPlaying || silentAutoplayPending))
+          );
+          if (!keepManualOrSingleOnTab && pool.length > 0 && (!state.currentTrack || !pool.some(function (t) { return t.id === state.currentTrack.id; }))) {
             const def = pool.find(function (t) { return t.isDefault; }) || pool[0];
             await playTrack(def, '切换全局音乐：通用');
           }
@@ -16349,7 +16954,7 @@
       const onBootOrReadySignal = function () {
         stAppReadyObserved = true;
         if (!stAppReadyAt) stAppReadyAt = Date.now();
-        setTimeout(function () {
+        setTimeout(async function () {
           if (!isAliveHost()) return;
           if (state.settings.autoPlayOnStartup !== false && !userManuallyStoppedSinceBoot) {
             tryResumeSharedAudioContext();
@@ -16357,6 +16962,17 @@
           if (!initCompleted) {
             pendingBootEventReplay = true;
             return;
+          }
+          if (!serverSyncInitialReconciled || ((state.allTracksCache || []).length === 0 && hasNonEmptyServerLibraryBackup())) {
+            const syncRes = await reconcileServerAndLocalLibrarySync();
+            if (!isAliveHost()) return;
+            if (syncRes && syncRes.restoredTracks > 0) {
+              const postSyncSettings = await DB.getSetting('player_settings', null);
+              if (postSyncSettings && typeof postSyncSettings === 'object') {
+                state.settings = sanitizePlayerSettings(postSyncSettings, false);
+              }
+              await reloadViewTracks({ skipIfFormActive: true });
+            }
           }
           syncQrHelperQuickButton();
           const liveCh = getCurrentCharacterInfo();
@@ -17085,6 +17701,8 @@
       bindEvents();
       mountGlobalWebAudioUnlockListener();
 
+      await reconcileServerAndLocalLibrarySync();
+
       const saved = await DB.getSetting('player_settings', null);
       if (saved && typeof saved === 'object') {
         state.settings = sanitizePlayerSettings(saved, false);
@@ -17146,6 +17764,9 @@
           await migrateLegacyBrowserBlobsToDisk();
           await dedupeIdenticalFoldersInDatabase();
           await autoPurgeExpiredUrlBrowserCaches(false);
+          if (serverSyncInitialReconciled) {
+            scheduleServerLibraryBackupSync(false);
+          }
         } catch (e) {}
       }, 1800);
       initThemeTimers.push(bgMaintTid);
